@@ -2,21 +2,21 @@
 
 Python-интерфейс к DWG-парсеру Rconcrete FEM. Готовый модуль работает непосредственно в CPython и содержит Rust-парсер.
 
-## Установка из исходников
+## Установка в Windows
 
-Из корня репозитория при установленных Rust, системном линковщике и CPython 3.10+ выполните `python -m pip install ./python`. Можно установить пакет прямо из Git.
-
-```sh
-python -m pip install "git+https://github.com/NikitaTsybin/rconcrete-dwg.git@v0.2.0#subdirectory=python"
-```
-
-## Установка из собранного wheel
+Для **Windows x64** и стандартного **CPython 3.10+ (64 бита)** доступен [готовый Python-модуль](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.2.0/rconcretedwg-0.2.0-cp310-abi3-win_amd64.whl). Чтобы установить его без компиляции, выполните в PowerShell
 
 ```powershell
-python -m pip install .\rconcretedwg-0.2.0-cp310-abi3-win_amd64.whl
+python -m pip install "https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.2.0/rconcretedwg-0.2.0-cp310-abi3-win_amd64.whl"
 ```
 
-Этот wheel предназначен для Windows x64 и обычного CPython от 3.10.
+Для установки без доступа к сети скачайте файл заранее. Перейдите в папку с ним и выполните
+
+```powershell
+python -m pip install ".\rconcretedwg-0.2.0-cp310-abi3-win_amd64.whl"
+```
+
+Проверить установку можно командой `python -c "import rconcretedwg"`. Если модуль доступен, команда завершится без вывода.
 
 ## Чтение
 
@@ -81,7 +81,13 @@ python .\examples\inspect_dwg.py "C:\Чертежи\План.dwg" --layer '!Ко
 
 ## Сборка из исходников
 
-Из этой папки с установленными Rust и CPython выполните команды.
+Из корня репозитория при установленных Rust, системном линковщике и CPython 3.10+ выполните `python -m pip install ./python`. Можно установить пакет прямо из Git.
+
+```sh
+python -m pip install "git+https://github.com/NikitaTsybin/rconcrete-dwg.git@v0.2.0#subdirectory=python"
+```
+
+Чтобы собрать собственный wheel, выполните из папки `python` следующие команды.
 
 ```powershell
 python -m pip install "maturin>=1.8,<2"

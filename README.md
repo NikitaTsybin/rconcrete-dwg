@@ -1,6 +1,6 @@
 # Rconcrete DWG
 
-Для Python доступен отдельный пакет [rconcretedwg](python/README.md) с тем же парсером. Он принимает путь к DWG или байты и возвращает слои, исходные сущности и размещения блоков.
+[Скачать rconcretedwg 0.2.0 для Windows x64](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.2.0/rconcretedwg-0.2.0-cp310-abi3-win_amd64.whl) · [Установка и примеры для Python](python/README.md)
 
 `rconcrete_dwg` — экспериментальная библиотека Rust без внешних
 зависимостей. Принимает `&[u8]`; читает **AC1015 / R2000: LINE, ARC, CIRCLE,
@@ -44,10 +44,10 @@ mini_fem_dwg_reader = { package = "rconcrete-dwg", git = "https://github.com/Nik
 
 ## Подключение в Python
 
-Для сборки из Git нужны Git, Rust, системный линковщик и CPython 3.10 или новее.
+Для **Windows x64** и стандартного **CPython 3.10+ (64 бита)** доступен [готовый Python-модуль](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.2.0/rconcretedwg-0.2.0-cp310-abi3-win_amd64.whl). Чтобы установить его без компиляции, выполните в PowerShell
 
-```sh
-python -m pip install "git+https://github.com/NikitaTsybin/rconcrete-dwg.git@v0.2.0#subdirectory=python"
+```powershell
+python -m pip install "https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.2.0/rconcretedwg-0.2.0-cp310-abi3-win_amd64.whl"
 ```
 
 ```python
