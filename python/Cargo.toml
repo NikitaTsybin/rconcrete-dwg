@@ -1,0 +1,17 @@
+[package]
+name = "rconcretedwg"
+version = "0.2.0"
+edition = "2021"
+publish = false
+repository = "https://github.com/NikitaTsybin/rconcrete-dwg"
+description = "Read DWG geometry with Rconcrete DWG"
+
+[workspace]
+
+[lib]
+name = "rconcretedwg"
+crate-type = ["cdylib"]
+
+[dependencies]
+rconcrete-dwg = { path = ".." }
+pyo3 = { version = "0.28", features = ["abi3-py310"] }

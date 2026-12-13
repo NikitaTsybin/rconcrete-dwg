@@ -1,0 +1,28 @@
+[package]
+name = "rconcrete-dwg"
+version = "0.2.0"
+edition = "2021"
+publish = false
+repository = "https://github.com/NikitaTsybin/rconcrete-dwg"
+description = "Bounded DWG geometry reader for native Rust and WebAssembly"
+
+[workspace]
+
+[features]
+fixture-check = []
+
+[[example]]
+name = "wasm_fixture"
+crate-type = ["cdylib"]
+required-features = ["fixture-check"]
+
+[profile.dev]
+debug = 0
+
+[profile.test]
+debug = 0
+
+[[example]]
+name = "scene_wasm"
+crate-type = ["cdylib"]
+required-features = ["fixture-check"]

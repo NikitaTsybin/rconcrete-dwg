@@ -1,0 +1,10 @@
+target/
+__pycache__/
+.venv/
+*.pyd
+*.so
+*.whl
+*.dwg
+*.dxf
+*.zip
+.DS_Store
