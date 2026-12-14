@@ -1,22 +1,71 @@
 # rconcretedwg
 
-Python-интерфейс к DWG-парсеру Rconcrete FEM. Готовый модуль работает непосредственно в CPython и содержит Rust-парсер.
+Модуль для чтения и создания DWG из Python. В готовый пакет входят парсер и средства записи на Rust. Для работы не требуется установленный AutoCAD.
 
 ## Установка в Windows
 
-Для **Windows x64** и стандартного **CPython 3.10+ (64 бита)** доступен [готовый Python-модуль](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.2.0/rconcretedwg-0.2.0-cp310-abi3-win_amd64.whl). Чтобы установить его без компиляции, выполните в PowerShell
+Для **Windows x64** и стандартного **CPython 3.10+ (64 бита)** доступен [готовый Python-модуль](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.3.0/rconcretedwg-0.3.0-cp310-abi3-win_amd64.whl). Чтобы установить его без компиляции, выполните в PowerShell
 
 ```powershell
-python -m pip install "https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.2.0/rconcretedwg-0.2.0-cp310-abi3-win_amd64.whl"
+python -m pip install --upgrade "https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.3.0/rconcretedwg-0.3.0-cp310-abi3-win_amd64.whl"
 ```
 
 Для установки без доступа к сети скачайте файл заранее. Перейдите в папку с ним и выполните
 
 ```powershell
-python -m pip install ".\rconcretedwg-0.2.0-cp310-abi3-win_amd64.whl"
+python -m pip install ".\rconcretedwg-0.3.0-cp310-abi3-win_amd64.whl"
 ```
 
 Проверить установку можно командой `python -c "import rconcretedwg"`. Если модуль доступен, команда завершится без вывода.
+
+## Запись
+
+### Новый чертёж
+
+```python
+from pathlib import Path
+import rconcretedwg as rdwg
+
+plan = rdwg.Writer()
+plan.add_polyline(
+    [(0, 0), (6000, 0), (6000, 4000), (0, 4000)],
+    closed=True, layer="Плита", color=3, elevation=3000,
+)
+plan.add_polyline(
+    [(2500, 2000), (3500, 2000)],
+    closed=True, bulges=[1, 1], layer="Отверстия", color=1, elevation=3000,
+)
+plan.write(Path("План.dwg"))
+data = plan.to_bytes()  # тот же чертёж в памяти
+print(len(rdwg.read_bytes(data).polyline_contours()))  # 2
+```
+
+Формат записи — DWG R2000 (AC1015). `Writer` создаёт новый чертёж с полилиниями LWPOLYLINE в пространстве модели. Все координаты в миллиметрах. [Готовый пример](https://github.com/NikitaTsybin/rconcrete-dwg/blob/v0.3.0/python/examples/write_dwg.py) показывает также открытую полилинию с дугой.
+
+| Параметр `add_polyline` | Что передать |
+|---|---|
+| `vertices` | Минимум две пары (X, Y). Для отрезка достаточно двух точек. |
+| `closed=False` | При `True` последняя вершина соединяется с первой. Первую точку повторять не нужно. |
+| `layer="0"`, `color=7` | Имя слоя в Windows-1251 и индекс цвета ACI от 1 до 255. Для одного слоя указывайте одинаковые имя и цвет. У слоя 0 цвет 7. |
+| `elevation=0.0` | Общая отметка Z полилинии. |
+| `bulges=None` | Для прямых участков можно опустить. Иначе задайте по числу сегментов списком из N−1 значений для открытой полилинии и N для замкнутой. |
+
+Каждое значение `bulge` задаёт участок от текущей вершины до следующей. Ноль означает прямую, 1 — полуокружность против часовой стрелки, −1 — по часовой. Для произвольного угла в радианах используйте `math.tan(angle / 4)`. Две полуокружности в примере образуют отдельный замкнутый контур отверстия.
+
+`write(path)` создаёт новый файл. Если путь занят, возникает `FileExistsError`. Ошибки геометрии и формата вызывают `rdwg.DwgError`. Лимиты на чертёж составляют 200 000 полилиний, 1 000 000 вершин и 64 МиБ. Пересохранение произвольного документа `Drawing` со всеми исходными объектами, стилями и служебными данными пока не поддерживается.
+
+### Чертёж для внешнего редактора FEM
+
+```python
+from pathlib import Path
+import rconcretedwg as rdwg
+
+src = Path("FEM_Внешний_редактор.dxf")
+rdwg.write_from_dxf(src, "Обмен.dwg")
+data = rdwg.dwg_from_dxf(src.read_bytes())  # вариант без записи на диск
+```
+
+Используйте свежий текстовый DXF в UTF-8 из FEM. Поддержаны слои, точки, полилинии с дугами, вставки блоков колонн, исходные ID и паспорт проекта. Сначала преобразуйте экспорт FEM в DWG, затем вносите изменения в CAD. Для возврата в FEM требуется паспорт. У чертежа, созданного с нуля через `Writer`, такого паспорта нет. Произвольные DXF и файлы после повторного сохранения в CAD выходят за рамки этого конвертера.
 
 ## Чтение
 
@@ -84,7 +133,7 @@ python .\examples\inspect_dwg.py "C:\Чертежи\План.dwg" --layer '!Ко
 Из корня репозитория при установленных Rust, системном линковщике и CPython 3.10+ выполните `python -m pip install ./python`. Можно установить пакет прямо из Git.
 
 ```sh
-python -m pip install "git+https://github.com/NikitaTsybin/rconcrete-dwg.git@v0.2.0#subdirectory=python"
+python -m pip install "git+https://github.com/NikitaTsybin/rconcrete-dwg.git@v0.3.0#subdirectory=python"
 ```
 
 Чтобы собрать собственный wheel, выполните из папки `python` следующие команды.

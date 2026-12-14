@@ -1,10 +1,10 @@
 [package]
 name = "rconcretedwg"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 publish = false
 repository = "https://github.com/NikitaTsybin/rconcrete-dwg"
-description = "Read DWG geometry with Rconcrete DWG"
+description = "Read DWG geometry and write R2000 drawings with Rconcrete DWG"
 
 [workspace]
 

@@ -4,8 +4,8 @@ build-backend = "maturin"
 
 [project]
 name = "rconcretedwg"
-version = "0.2.0"
-description = "Read DWG geometry with Rconcrete DWG"
+version = "0.3.0"
+description = "Read DWG geometry and write R2000 drawings with Rconcrete DWG"
 requires-python = ">=3.10"
 readme = "README.md"
 license-files = ["licenses/*.txt"]

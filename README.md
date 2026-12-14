@@ -1,6 +1,6 @@
 # Rconcrete DWG
 
-[Скачать rconcretedwg 0.2.0 для Windows x64](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.2.0/rconcretedwg-0.2.0-cp310-abi3-win_amd64.whl) · [Установка и примеры для Python](python/README.md)
+[Скачать rconcretedwg 0.3.0 для Windows x64](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.3.0/rconcretedwg-0.3.0-cp310-abi3-win_amd64.whl) · [Установка и примеры для Python](python/README.md)
 
 `rconcrete_dwg` — экспериментальная библиотека Rust без внешних
 зависимостей. Принимает `&[u8]`; читает **AC1015 / R2000: LINE, ARC, CIRCLE,
@@ -18,7 +18,7 @@ R2004 пока имеет только контейнер секций. Отде
 
 ```toml
 [dependencies]
-rconcrete-dwg = { git = "https://github.com/NikitaTsybin/rconcrete-dwg.git", tag = "v0.2.0" }
+rconcrete-dwg = { git = "https://github.com/NikitaTsybin/rconcrete-dwg.git", tag = "v0.3.0" }
 ```
 
 ```rust
@@ -39,15 +39,80 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 В приложениях с прежним именем пакета можно сохранить существующие импорты. Для этого вместо строки с `rconcrete-dwg` в разделе `[dependencies]` используйте псевдоним.
 
 ```toml
-mini_fem_dwg_reader = { package = "rconcrete-dwg", git = "https://github.com/NikitaTsybin/rconcrete-dwg.git", tag = "v0.2.0" }
+mini_fem_dwg_reader = { package = "rconcrete-dwg", git = "https://github.com/NikitaTsybin/rconcrete-dwg.git", tag = "v0.3.0" }
 ```
+
+## Создание DWG с нуля
+
+С версии 0.3.0 можно создавать чертежи R2000 (AC1015) из полилиний в миллиметрах. Для Python доступны [инструкция](python/README.md#запись) и [пример с круглым отверстием](python/examples/write_dwg.py).
+
+```rust
+let mut plan = rconcrete_dwg::DwgWriter::default();
+// Имя слоя, цвет ACI, вершины [X, Y, bulge], замкнутость и отметка Z.
+plan.add_polyline("Дуги", 3, vec![[0., 0., 1.], [1000., 0., 1.]], true, 0.)?;
+let dwg_bytes = plan.to_bytes()?;
+```
+
+## Запись DWG из экспорта FEM
+
+В текущих исходниках Rust есть `write_dwg_from_dxf(&[u8]) -> Result<Vec<u8>, String>`.
+Функция получает свежий текстовый DXF в UTF-8 из внешнего редактора FEM
+и возвращает бинарный DWG R2000 (AC1015) в памяти. Работает на Windows
+и wasm32 без установленной CAD-системы. В Python используйте
+`rdwg.write_from_dxf(source, destination)` либо `rdwg.dwg_from_dxf(data)`.
+
+```rust
+let bytes = rconcrete_dwg::write_dwg_from_dxf(&dxf_bytes)?;
+```
+
+Для проверки из каталога библиотеки запустите
+
+```powershell
+cargo run --example write_dwg -- plan.dxf plan.dwg
+cargo test --lib writer::tests
+```
+
+Пример проверяет полученный DWG собственным парсером и создаёт новый
+файл. Существующие файлы защищены от перезаписи.
+
+- Поддержан профиль FEM с миллиметрами, слоями и цветами ACI, видами
+  модели, POINT, LWPOLYLINE с замыканием, отметкой и знаковыми bulge,
+  блоками колонн и INSERT с поворотом в плоскости XY. Исходные handles
+  объектов, XDATA приложения RCONCRETE_FEM и паспорт проекта в XRECORD
+  сохраняются. Функция не интерпретирует JSON паспорта.
+- Вход должен иметь структуру и нумерацию стандартного экспорта FEM.
+  Таблицы и служебные записи исходного DXF заменяются шаблоном.
+  Произвольные DXF, в том числе пересохранённые в CAD, не поддержаны.
+  Имена слоёв и строки данных должны представляться в Windows-1251.
+  Неизвестная геометрия, неподдерживаемые символы, ошибки структуры
+  и превышение лимита возвращают ошибку. Предельный размер каждого
+  файла 64 МиБ, одного объекта DWG 16 МиБ с полями, XDATA 16 КиБ.
+
+В `src/writer/empty_ac1015.bin` находится пустой чертёж R2000, полученный
+из `external_editor_seed.dxf` FEM в AutoCAD 2021 через PURGE и SAVEAS 2000.
+Имя последнего автора в DWGPROPS заменено на RC-FEM с пересчётом CRC.
+SHA-256 шаблона `486ff6948950a17c12e3758ef750fcf0ebb07330841480f7d58547c61d031766`.
+Позиции полей в `writer/container.rs` привязаны к этим байтам.
+При замене шаблона следует повторно проверить заголовки, системные
+handles, словарь и вид, затем выполнить AUDIT и обратный DXFOUT.
+
+В контрольных выгрузках FEM на 6 и 300 объектов AutoCAD 2021 при AUDIT
+не обнаружил ошибок. После DXFOUT штатное чтение FEM подтвердило
+совпадение паспорта, геометрии, кириллических имён, поворотов вставок
+и дуг обоих направлений. Для второй выгрузки результат под Node.js
+в WebAssembly побайтно совпал с Windows. Эти проверки относятся к
+профилю FEM, на совместимость произвольных чертежей они не распространяются.
+
+## Чтение правок из DWG
+
+Функция `read_fem_exchange(bytes, &Limits::default())` читает чертежи внешнего редактора R2000, R2007, R2010, R2013 и R2018. Помимо исходной геометрии она возвращает отдельные POINT, строки XDATA приложения RCONCRETE_FEM по идентификаторам сущностей DWG и текст паспорта из XRECORD корневого словаря. Сопоставление с ID проекта и проверку JSON выполняет FEM. Файлы без паспорта не подходят для обновления. Для обычной подложки используйте `read_drawing`, которому эти записи не нужны.
 
 ## Подключение в Python
 
-Для **Windows x64** и стандартного **CPython 3.10+ (64 бита)** доступен [готовый Python-модуль](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.2.0/rconcretedwg-0.2.0-cp310-abi3-win_amd64.whl). Чтобы установить его без компиляции, выполните в PowerShell
+Для **Windows x64** и стандартного **CPython 3.10+ (64 бита)** доступен [готовый Python-модуль](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.3.0/rconcretedwg-0.3.0-cp310-abi3-win_amd64.whl). Чтобы установить его без компиляции, выполните в PowerShell
 
 ```powershell
-python -m pip install "https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.2.0/rconcretedwg-0.2.0-cp310-abi3-win_amd64.whl"
+python -m pip install --upgrade "https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.3.0/rconcretedwg-0.3.0-cp310-abi3-win_amd64.whl"
 ```
 
 ```python
@@ -278,6 +343,8 @@ Autodesk: [OCS](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/G
   Сырые результаты остаются в target, пользовательский файл не менялся/не загружался.
 
 ## Проверки и воспроизведение
+
+В версии v0.3.0 прошли 82 теста Rust на общедоступных данных и 4 теста Python из установленного wheel (Windows x64, CPython 3.10). Из чистой копии исходников проверены сборка библиотеки для wasm32 и 6 тестов записи. AutoCAD 2021 открыл пример из Python и DWG из экспорта FEM. AUDIT в обоих случаях показал 0 ошибок. В обратном DXF по проекту «8 этажей» совпали 85 пользовательских слоёв и привязки 509 объектов.
 
 Для версии v0.2.0 проверены 76 тестов библиотеки на общедоступных данных, два сценария WebAssembly в Node.js и 11 тестов адаптера FEM. В отдельном окружении CPython 3.10 на Windows x64 проверено чтение файла и массива байтов из собранного wheel. Предыдущие проверки и их ограничения описаны в [архиве](VALIDATION.md).
 

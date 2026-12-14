@@ -1,4 +1,4 @@
-//! Experimental own reader from ODA Open Design Specification 5.4.1.
+//! Experimental DWG reader and R2000 writer based on ODA Open Design Specification 5.4.1.
 //! R2000/R2007+ geometry, layers/units and bounded block placement; no UI importer.
 //! Module provenance and verification are in README.md and module headers.
 //! No runtime dependencies; accepts bytes identically on native and wasm32.
@@ -13,6 +13,7 @@ mod crc;
 mod curves;
 pub mod ellipses;
 mod error;
+mod exchange;
 pub mod geometry;
 mod hatch_pattern;
 pub mod hatch_topology;
@@ -39,6 +40,8 @@ pub mod r2007_lz;
 mod tables;
 mod text;
 mod version;
+mod writer;
+pub use exchange::{read_fem_exchange, ExchangePoint, FemExchange};
 
 pub use annotations::{MText, Text};
 pub use common::EntityInfo;
@@ -62,6 +65,7 @@ use std::collections::BTreeMap;
 pub use tables::{Block, Layer};
 pub use text::CadText;
 pub use version::{detect_version, Version};
+pub use writer::{write_dwg_from_dxf, DwgWriter};
 
 /// Common scene for the checked subset of R2000/R2007/R2010/R2013/R2018.
 /// Coordinates stay in source units, unsupported entities remain listed.
@@ -115,6 +119,13 @@ pub struct Drawing {
 /// Other records are counted, not interpreted. No implied unit scaling is applied.
 /// Fails atomically on corrupt supported records; returns no partial geometry on error.
 pub fn read(bytes: &[u8], limits: &Limits) -> Result<Drawing> {
+    read_classic(bytes, limits, None)
+}
+fn read_classic(
+    bytes: &[u8],
+    limits: &Limits,
+    mut exchange: Option<&mut exchange::Collector>,
+) -> Result<Drawing> {
     if bytes.len() > limits.max_file_bytes {
         return Err(Error::new(ErrorKind::LimitExceeded, 0, "input file size"));
     }
@@ -175,6 +186,11 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Drawing> {
     for object in objects {
         let mut reader = r2000::record(bytes, object, limits)?;
         let kind = reader.bit_short()?;
+        if let Some(c) = exchange.as_deref_mut() {
+            let mut data = reader.clone();
+            let end = data.u32_le()? as usize;
+            c.collect(kind, object.handle, data, end, version, limits)?;
+        }
         if kind == 0 {
             return Err(Error::new(
                 ErrorKind::InvalidStructure,

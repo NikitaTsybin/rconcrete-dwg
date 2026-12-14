@@ -106,14 +106,14 @@ pub struct ModernPrimitives {
 }
 /// Raw modern primitives/metadata. Use into_drawing for bounded common placement.
 pub fn read_modern_primitives(bytes: &[u8], limits: &Limits) -> Result<ModernPrimitives> {
-    read_modern(bytes, limits, true)
+    read_modern(bytes, limits, true, None)
 }
 
 /// Read raw LINE definitions in R2007/R2010/R2013/R2018. This is not a complete drawing:
 /// no modern units/layer names/root reachability/INSERT expansion is provided yet.
 /// All mapped records are checksum-checked; supported malformed LINE fails atomically.
 pub fn read_modern_lines(bytes: &[u8], limits: &Limits) -> Result<ModernLines> {
-    let data = read_modern(bytes, limits, false)?;
+    let data = read_modern(bytes, limits, false, None)?;
     Ok(ModernLines {
         version: data.version,
         object_count: data.object_count,
@@ -121,7 +121,12 @@ pub fn read_modern_lines(bytes: &[u8], limits: &Limits) -> Result<ModernLines> {
         skipped_object_types: data.skipped_object_types,
     })
 }
-fn read_modern(bytes: &[u8], limits: &Limits, curves: bool) -> Result<ModernPrimitives> {
+pub(crate) fn read_modern(
+    bytes: &[u8],
+    limits: &Limits,
+    curves: bool,
+    mut exchange: Option<&mut crate::exchange::Collector>,
+) -> Result<ModernPrimitives> {
     let version = crate::detect_version(bytes)?;
     if !matches!(
         version,
@@ -208,6 +213,9 @@ fn read_modern(bytes: &[u8], limits: &Limits, curves: bool) -> Result<ModernPrim
             let ty = object_type(&mut r)?;
             (r, end, ty)
         };
+        if let Some(c) = exchange.as_deref_mut() {
+            c.collect(ty, location.handle, data.clone(), end, version, limits)?;
+        }
         if ty == 0 {
             return Err(Error::new(
                 ErrorKind::InvalidStructure,

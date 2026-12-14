@@ -1,5 +1,6 @@
 mod entities;
 mod polylines;
+mod writer;
 
 use std::{fs::File, io::Read, path::PathBuf};
 
@@ -15,7 +16,7 @@ create_exception!(
     rconcretedwg,
     DwgError,
     PyValueError,
-    "DWG parsing or geometry error."
+    "DWG parsing, encoding or geometry error."
 );
 
 fn dwg_error(error: dwg::Error) -> PyErr {
@@ -216,6 +217,9 @@ fn read_bytes(py: Python<'_>, data: &Bound<'_, PyBytes>) -> PyResult<Drawing> {
 #[pymodule]
 fn rconcretedwg(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Drawing>()?;
+    m.add_class::<writer::Writer>()?;
+    m.add_function(wrap_pyfunction!(writer::write_from_dxf, m)?)?;
+    m.add_function(wrap_pyfunction!(writer::dwg_from_dxf, m)?)?;
     m.add("DwgError", m.py().get_type::<DwgError>())?;
     m.add_function(wrap_pyfunction!(read, m)?)?;
     m.add_function(wrap_pyfunction!(read_bytes, m)?)?;
