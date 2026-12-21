@@ -1,6 +1,6 @@
 # Rconcrete DWG
 
-[Скачать rconcretedwg 0.3.0 для Windows x64](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.3.0/rconcretedwg-0.3.0-cp310-abi3-win_amd64.whl) · [Установка и примеры для Python](python/README.md)
+[Скачать rconcretedwg 0.3.1 для Windows x64](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.3.1/rconcretedwg-0.3.1-cp310-abi3-win_amd64.whl) · [Установка и примеры для Python](python/README.md)
 
 `rconcrete_dwg` — экспериментальная библиотека Rust без внешних
 зависимостей. Принимает `&[u8]`; читает **AC1015 / R2000: LINE, ARC, CIRCLE,
@@ -18,7 +18,7 @@ R2004 пока имеет только контейнер секций. Отде
 
 ```toml
 [dependencies]
-rconcrete-dwg = { git = "https://github.com/NikitaTsybin/rconcrete-dwg.git", tag = "v0.3.0" }
+rconcrete-dwg = { git = "https://github.com/NikitaTsybin/rconcrete-dwg.git", tag = "v0.3.1" }
 ```
 
 ```rust
@@ -39,7 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 В приложениях с прежним именем пакета можно сохранить существующие импорты. Для этого вместо строки с `rconcrete-dwg` в разделе `[dependencies]` используйте псевдоним.
 
 ```toml
-mini_fem_dwg_reader = { package = "rconcrete-dwg", git = "https://github.com/NikitaTsybin/rconcrete-dwg.git", tag = "v0.3.0" }
+mini_fem_dwg_reader = { package = "rconcrete-dwg", git = "https://github.com/NikitaTsybin/rconcrete-dwg.git", tag = "v0.3.1" }
 ```
 
 ## Создание DWG с нуля
@@ -109,10 +109,10 @@ handles, словарь и вид, затем выполнить AUDIT и обр
 
 ## Подключение в Python
 
-Для **Windows x64** и стандартного **CPython 3.10+ (64 бита)** доступен [готовый Python-модуль](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.3.0/rconcretedwg-0.3.0-cp310-abi3-win_amd64.whl). Чтобы установить его без компиляции, выполните в PowerShell
+Для **Windows x64** и стандартного **CPython 3.10+ (64 бита)** доступен [готовый Python-модуль](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.3.1/rconcretedwg-0.3.1-cp310-abi3-win_amd64.whl). Чтобы установить его без компиляции, выполните в PowerShell
 
 ```powershell
-python -m pip install --upgrade "https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.3.0/rconcretedwg-0.3.0-cp310-abi3-win_amd64.whl"
+python -m pip install --upgrade "https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.3.1/rconcretedwg-0.3.1-cp310-abi3-win_amd64.whl"
 ```
 
 ```python
@@ -343,6 +343,8 @@ Autodesk: [OCS](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/G
   Сырые результаты остаются в target, пользовательский файл не менялся/не загружался.
 
 ## Проверки и воспроизведение
+
+В v0.3.1 исправлено чтение DWG с остаточными данными после конца карты объектов. Проверка CRC сохранена. Прошли 84 теста Rust на общедоступных данных и 4 теста Python из установленного пакета (Windows x64, CPython 3.10). На контрольном DWG с остаточными байтами Python-модуль 0.3.0 выдавал ошибку, а 0.3.1 прочитал исходную геометрию. При повреждении CRC модуль отклонил файл.
 
 В версии v0.3.0 прошли 82 теста Rust на общедоступных данных и 4 теста Python из установленного wheel (Windows x64, CPython 3.10). Из чистой копии исходников проверены сборка библиотеки для wasm32 и 6 тестов записи. AutoCAD 2021 открыл пример из Python и DWG из экспорта FEM. AUDIT в обоих случаях показал 0 ошибок. В обратном DXF по проекту «8 этажей» совпали 85 пользовательских слоёв и привязки 509 объектов.
 

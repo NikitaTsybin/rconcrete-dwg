@@ -4,16 +4,16 @@
 
 ## Установка в Windows
 
-Для **Windows x64** и стандартного **CPython 3.10+ (64 бита)** доступен [готовый Python-модуль](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.3.0/rconcretedwg-0.3.0-cp310-abi3-win_amd64.whl). Чтобы установить его без компиляции, выполните в PowerShell
+Для **Windows x64** и стандартного **CPython 3.10+ (64 бита)** доступен [готовый Python-модуль](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.3.1/rconcretedwg-0.3.1-cp310-abi3-win_amd64.whl). Чтобы установить его без компиляции, выполните в PowerShell
 
 ```powershell
-python -m pip install --upgrade "https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.3.0/rconcretedwg-0.3.0-cp310-abi3-win_amd64.whl"
+python -m pip install --upgrade "https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.3.1/rconcretedwg-0.3.1-cp310-abi3-win_amd64.whl"
 ```
 
 Для установки без доступа к сети скачайте файл заранее. Перейдите в папку с ним и выполните
 
 ```powershell
-python -m pip install ".\rconcretedwg-0.3.0-cp310-abi3-win_amd64.whl"
+python -m pip install ".\rconcretedwg-0.3.1-cp310-abi3-win_amd64.whl"
 ```
 
 Проверить установку можно командой `python -c "import rconcretedwg"`. Если модуль доступен, команда завершится без вывода.
@@ -40,7 +40,7 @@ data = plan.to_bytes()  # тот же чертёж в памяти
 print(len(rdwg.read_bytes(data).polyline_contours()))  # 2
 ```
 
-Формат записи — DWG R2000 (AC1015). `Writer` создаёт новый чертёж с полилиниями LWPOLYLINE в пространстве модели. Все координаты в миллиметрах. [Готовый пример](https://github.com/NikitaTsybin/rconcrete-dwg/blob/v0.3.0/python/examples/write_dwg.py) показывает также открытую полилинию с дугой.
+Формат записи — DWG R2000 (AC1015). `Writer` создаёт новый чертёж с полилиниями LWPOLYLINE в пространстве модели. Все координаты в миллиметрах. [Готовый пример](https://github.com/NikitaTsybin/rconcrete-dwg/blob/v0.3.1/python/examples/write_dwg.py) показывает также открытую полилинию с дугой.
 
 | Параметр `add_polyline` | Что передать |
 |---|---|
@@ -133,7 +133,7 @@ python .\examples\inspect_dwg.py "C:\Чертежи\План.dwg" --layer '!Ко
 Из корня репозитория при установленных Rust, системном линковщике и CPython 3.10+ выполните `python -m pip install ./python`. Можно установить пакет прямо из Git.
 
 ```sh
-python -m pip install "git+https://github.com/NikitaTsybin/rconcrete-dwg.git@v0.3.0#subdirectory=python"
+python -m pip install "git+https://github.com/NikitaTsybin/rconcrete-dwg.git@v0.3.1#subdirectory=python"
 ```
 
 Чтобы собрать собственный wheel, выполните из папки `python` следующие команды.
