@@ -147,13 +147,10 @@ pub(crate) fn object_map_data(
         }
         page_at += length + 2;
         if length == 2 {
-            if page_at != map.len() {
-                return Err(error(
-                    ErrorKind::InvalidStructure,
-                    origin + page_at,
-                    "bytes after object-map terminator",
-                ));
-            }
+            // ODA 5.4.1 section 23.1 stops at the blank CRC-verified terminator page.
+            // Incremental saves in AutoCAD (ISAVEPERCENT > 0) can shrink AcDb:Handles
+            // in place without reducing the logical section size, leaving stale bytes
+            // from a previous save after the valid terminator.
             return Ok(objects);
         }
         let mut reader = BitReader::with_origin(&page[2..], origin + page_at - length)?;
@@ -233,4 +230,45 @@ pub(crate) fn record<'a>(
         ));
     }
     BitReader::with_origin(body, data_at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map_page(payload: &[u8]) -> Vec<u8> {
+        let len = u16::try_from(payload.len() + 2).unwrap();
+        let mut page = Vec::with_capacity(payload.len() + 4);
+        page.extend_from_slice(&len.to_be_bytes());
+        page.extend_from_slice(payload);
+        let crc = crc16(&page, 0xc0c1);
+        page.extend_from_slice(&crc.to_be_bytes());
+        page
+    }
+
+    #[test]
+    fn object_map_accepts_stale_bytes_after_valid_terminator() {
+        let mut map = map_page(&[1, 4, 1, 8]);
+        let terminator = map_page(&[]);
+        map.extend_from_slice(&terminator);
+        // Simulate stale bytes left behind by an incremental save, ending with an old terminator.
+        map.extend_from_slice(&[0x01, 0xeb, 0x03, 0x01, 0xe1, 0xe2, 0x00]);
+        map.extend_from_slice(&terminator);
+
+        let objects = object_map_data(&map, 0, 1024, &Limits::default()).unwrap();
+        let pairs: Vec<(u64, usize)> = objects.iter().map(|o| (o.handle, o.offset)).collect();
+        assert_eq!(pairs, vec![(1, 4), (2, 12)]);
+    }
+
+    #[test]
+    fn object_map_rejects_bad_terminator_crc_even_with_trailing_bytes() {
+        let mut map = map_page(&[1, 4]);
+        let mut bad_terminator = map_page(&[]);
+        *bad_terminator.last_mut().unwrap() ^= 0xff;
+        map.extend_from_slice(&bad_terminator);
+        map.extend_from_slice(&map_page(&[]));
+
+        let err = object_map_data(&map, 0, 1024, &Limits::default()).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidChecksum);
+    }
 }
