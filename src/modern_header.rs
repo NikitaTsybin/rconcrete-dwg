@@ -102,7 +102,16 @@ impl Cursor<'_> {
     }
 }
 
-pub(crate) fn read(bytes: &[u8], version: Version, maintenance: u8) -> Result<ModernHeader> {
+#[cfg(test)]
+fn read(bytes: &[u8], version: Version, maintenance: u8) -> Result<ModernHeader> {
+    read_with_dimlfac(bytes, version, maintenance, None)
+}
+pub(crate) fn read_with_dimlfac(
+    bytes: &[u8],
+    version: Version,
+    maintenance: u8,
+    extra: Option<&mut crate::detailed::Extra>,
+) -> Result<ModernHeader> {
     use F::*;
     const START: [u8; 16] = [
         0xcf, 0x7b, 0x1f, 0x23, 0xfd, 0xde, 0x38, 0xa9, 0x5f, 0x7c, 0x68, 0xb8, 0x4e, 0x6d, 0x33,
@@ -169,7 +178,9 @@ pub(crate) fn read(bytes: &[u8], version: Version, maintenance: u8) -> Result<Mo
     c.skip(BD, 4)?;
     c.skip(TV, 4)?;
     c.skip(BL, 2)?;
-    c.skip(B, 21)?;
+    c.skip(B, 7)?;
+    let psltscale = c.data.bit()?;
+    c.skip(B, 13)?;
     c.skip(BS, 2)?;
     let linear_format = c.data.bit_short()?;
     c.skip(BS, 1)?;
@@ -177,7 +188,8 @@ pub(crate) fn read(bytes: &[u8], version: Version, maintenance: u8) -> Result<Mo
     c.skip(BS, 3)?;
     c.skip(BL, 3)?;
     c.skip(BS, 19)?;
-    c.skip(BD, 21)?;
+    let ltscale = c.data.bit_double()?;
+    c.skip(BD, 20)?;
     c.skip(BL, 11)?;
     c.skip(CMC, 1)?;
     c.data.handle()?; // HANDSEED is explicitly in normal data, not handle stream.
@@ -191,7 +203,16 @@ pub(crate) fn read(bytes: &[u8], version: Version, maintenance: u8) -> Result<Mo
     c.skip(CMC, 1)?;
     c.skip(B, 6)?;
     c.skip(BS, 4)?;
-    c.skip(BD, 9)?;
+    c.skip(BD, 4)?;
+    let dimlfac = c.data.bit_double()?;
+    if let Some(a) = extra {
+        a.metadata.header_dimlfac = Some(dimlfac);
+        if let Some(s) = &mut a.sheets {
+            s.strokes.ltscale = ltscale;
+            s.strokes.psltscale = psltscale;
+        }
+    }
+    c.skip(BD, 4)?;
     c.skip(B, 1)?;
     c.skip(BS, 1)?;
     c.skip(B, 4)?;

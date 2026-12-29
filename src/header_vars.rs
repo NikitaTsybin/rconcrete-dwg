@@ -101,7 +101,11 @@ fn space(r: &mut BitReader<'_>) -> Result<[[f64; 3]; 3]> {
     skip(r, BD, 18)?;
     Ok(points)
 }
-pub(crate) fn read(bytes: &[u8], section: &Section) -> Result<HeaderVariables> {
+pub(crate) fn read(
+    bytes: &[u8],
+    section: &Section,
+    header_dimlfac: Option<&mut Option<f64>>,
+) -> Result<HeaderVariables> {
     use Field::*;
     let bytes = slice(bytes, section.offset, section.size)?;
     const START: [u8; 16] = [
@@ -165,7 +169,12 @@ pub(crate) fn read(bytes: &[u8], section: &Section) -> Result<HeaderVariables> {
     skip(r, BD, 9)?;
     skip(r, B, 6)?;
     skip(r, BS, 3)?;
-    skip(r, BD, 9)?;
+    skip(r, BD, 4)?;
+    let dimlfac = r.bit_double()?;
+    if let Some(value) = header_dimlfac {
+        *value = Some(dimlfac);
+    }
+    skip(r, BD, 4)?;
     skip(r, B, 1)?;
     skip(r, BS, 1)?;
     skip(r, B, 4)?;

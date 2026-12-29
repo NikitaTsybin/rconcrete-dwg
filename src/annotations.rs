@@ -118,7 +118,7 @@ pub struct Annotations {
 fn point(r: &mut BitReader<'_>) -> Result<[f64; 3]> {
     Ok([r.bit_double()?, r.bit_double()?, r.bit_double()?])
 }
-fn read_string(
+pub(crate) fn read_string(
     c: &mut CommonEntity<'_>,
     strings: &mut Option<BitReader<'_>>,
     code_page: u16,
@@ -129,7 +129,7 @@ fn read_string(
         crate::text::read(&mut c.streams.data, code_page)
     }
 }
-fn finish_strings(strings: &Option<BitReader<'_>>) -> Result<()> {
+pub(crate) fn finish_strings(strings: &Option<BitReader<'_>>) -> Result<()> {
     if let Some(s) = strings {
         if s.remaining() != 0 {
             return Err(s.error(
@@ -140,11 +140,49 @@ fn finish_strings(strings: &Option<BitReader<'_>>) -> Result<()> {
     }
     Ok(())
 }
-pub(crate) fn read_text(
-    mut c: CommonEntity<'_>,
-    mut strings: Option<BitReader<'_>>,
+pub(crate) struct TextBody {
+    data_flags: u8,
+    elevation: f64,
+    insertion: [f64; 2],
+    alignment: [f64; 2],
+    extrusion: [f64; 3],
+    thickness: f64,
+    oblique: f64,
+    rotation: f64,
+    height: f64,
+    width_factor: f64,
+    text: CadText,
+    generation: u16,
+    horizontal: u16,
+    vertical: u16,
+}
+impl TextBody {
+    pub(crate) fn finish(self, info: EntityInfo, style_handle: u64) -> Text {
+        Text {
+            info,
+            style_handle,
+            data_flags: self.data_flags,
+            elevation: self.elevation,
+            insertion: self.insertion,
+            alignment: self.alignment,
+            extrusion: self.extrusion,
+            thickness: self.thickness,
+            oblique: self.oblique,
+            rotation: self.rotation,
+            height: self.height,
+            width_factor: self.width_factor,
+            text: self.text,
+            generation: self.generation,
+            horizontal: self.horizontal,
+            vertical: self.vertical,
+        }
+    }
+}
+pub(crate) fn read_text_body(
+    c: &mut CommonEntity<'_>,
+    strings: &mut Option<BitReader<'_>>,
     code_page: u16,
-) -> Result<Text> {
+) -> Result<TextBody> {
     let r = &mut c.streams.data;
     let data_flags = r.byte()?;
     let elevation = if data_flags & 1 == 0 {
@@ -186,7 +224,7 @@ pub(crate) fn read_text(
             "nonpositive TEXT height/width factor",
         ));
     }
-    let value = read_string(&mut c, &mut strings, code_page)?;
+    let value = read_string(c, strings, code_page)?;
     value.to_utf8()?;
     let r = &mut c.streams.data;
     let generation = if data_flags & 0x20 == 0 {
@@ -210,12 +248,7 @@ pub(crate) fn read_text(
             "TEXT alignment/generation flags",
         ));
     }
-    finish_strings(&strings)?;
-    let info = c.references()?;
-    let style_handle = resolved(&mut c.streams.handles, info.handle)?;
-    c.streams.handles_finished()?;
-    Ok(Text {
-        info,
+    Ok(TextBody {
         data_flags,
         elevation,
         insertion,
@@ -230,8 +263,19 @@ pub(crate) fn read_text(
         generation,
         horizontal,
         vertical,
-        style_handle,
     })
+}
+pub(crate) fn read_text(
+    mut c: CommonEntity<'_>,
+    mut strings: Option<BitReader<'_>>,
+    code_page: u16,
+) -> Result<Text> {
+    let body = read_text_body(&mut c, &mut strings, code_page)?;
+    finish_strings(&strings)?;
+    let info = c.references()?;
+    let style_handle = resolved(&mut c.streams.handles, info.handle)?;
+    c.streams.handles_finished()?;
+    Ok(body.finish(info, style_handle))
 }
 pub(crate) fn read_mtext(
     mut c: CommonEntity<'_>,

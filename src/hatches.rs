@@ -44,6 +44,8 @@ pub enum Edge {
         start: [f64; 2],
         end: [f64; 2],
     },
+    /// Raw circular edge. Angles in radians are measured from +X in the
+    /// direction given by ccw. Convert in OCS before transforming the path.
     Arc {
         center: [f64; 2],
         radius: f64,

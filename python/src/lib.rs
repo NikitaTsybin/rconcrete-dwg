@@ -1,3 +1,4 @@
+mod annotated;
 mod entities;
 mod polylines;
 mod writer;
@@ -184,7 +185,7 @@ impl Drawing {
     }
 }
 
-/// Read a DWG from a filesystem path. Accepts str and os.PathLike.
+/// Read DWG or text DXF from a filesystem path. Accepts str and os.PathLike.
 #[pyfunction]
 fn read(py: Python<'_>, path: PathBuf) -> PyResult<Drawing> {
     py.detach(|| {
@@ -196,27 +197,29 @@ fn read(py: Python<'_>, path: PathBuf) -> PyResult<Drawing> {
             file.take(limit + 1).read_to_end(&mut data)?;
         } else {
             return Err(DwgError::new_err(
-                "DWG exceeds the reader's file size limit",
+                "Drawing exceeds the reader's file size limit",
             ));
         }
-        dwg::read_drawing(&data, &limits)
+        dwg::cad::read(&data, &limits)
             .map(Drawing)
             .map_err(dwg_error)
     })
 }
 
-/// Read a DWG from an immutable bytes object.
+/// Read DWG or text DXF from an immutable bytes object.
 #[pyfunction]
 fn read_bytes(py: Python<'_>, data: &Bound<'_, PyBytes>) -> PyResult<Drawing> {
     let input = data.as_bytes();
-    py.detach(|| dwg::read_drawing(input, &Limits::default()))
+    py.detach(|| dwg::cad::read(input, &Limits::default()))
         .map(Drawing)
         .map_err(dwg_error)
 }
 
 #[pymodule]
 fn rconcretedwg(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_class::<Drawing>()?;
+    m.add_function(wrap_pyfunction!(annotated::inspect_annotations, m)?)?;
     m.add_class::<writer::Writer>()?;
     m.add_function(wrap_pyfunction!(writer::write_from_dxf, m)?)?;
     m.add_function(wrap_pyfunction!(writer::dwg_from_dxf, m)?)?;

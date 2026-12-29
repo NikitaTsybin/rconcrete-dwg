@@ -195,3 +195,79 @@ fn hatch_ocs_units_affine_and_bad_edges_are_explicit() {
         .boundary_rings(Affine3::IDENTITY, 1., &Default::default())
         .is_err());
 }
+
+#[test]
+#[ignore = "requires pinned KR2.2 DWG_BACKGROUND_FIXTURE"]
+fn sheet_fills_close_in_ocs_and_in_their_insert_without_leaking_to_modelspace() {
+    use rconcrete_dwg::{read_annotated, EntitySpace};
+    let bytes = std::fs::read(std::env::var_os("DWG_BACKGROUND_FIXTURE").unwrap()).unwrap();
+    let limits = Limits::default();
+    let display = read_annotated(&bytes, &limits)
+        .unwrap()
+        .into_display(&limits)
+        .unwrap();
+    let drawing = &display.drawing;
+    let block = 0x688A;
+    let insert = drawing
+        .inserts
+        .iter()
+        .find(|i| i.block_handle == block)
+        .unwrap();
+    assert_eq!(insert.info.space, EntitySpace::Paper);
+    let transform = Affine3::from_insert(insert, drawing.blocks[&block].base, 0, 0).unwrap();
+    let mut repaired = vec![];
+    let mut cw = 0;
+    let mut count = 0;
+    assert_eq!(drawing.hatches.len(), 261);
+    for h in &drawing.hatches {
+        let ocs = h.boundary_rings_ocs(&BoundaryLimits::default()).unwrap();
+        classify(&ocs, h.style, &TopologyLimits::default()).unwrap();
+        if h.info.space != EntitySpace::OwnedBy(block) {
+            continue;
+        }
+        count += 1;
+        let mut clockwise = 0;
+        for path in &h.paths {
+            if let BoundaryGeometry::Edges(edges) = &path.geometry {
+                clockwise += edges
+                    .iter()
+                    .filter(|e| matches!(e, Edge::Arc { ccw: false, .. }))
+                    .count();
+            }
+        }
+        if clockwise > 0 {
+            repaired.push(h.info.handle);
+            cw += clockwise;
+        }
+        for tolerance_mm in [0.25, 0.0001] {
+            let lim = BoundaryLimits {
+                tolerance_mm,
+                ..Default::default()
+            };
+            let rings = h.boundary_rings(transform, 1., &lim).unwrap();
+            let topology = classify(&rings, h.style, &TopologyLimits::default()).unwrap();
+            assert_eq!(topology.regions.len(), 1);
+            assert!(topology.regions[0].holes.is_empty());
+        }
+    }
+    repaired.sort_unstable();
+    assert_eq!(
+        repaired,
+        [0x68DF, 0x68EA, 0x6936, 0x693F, 0x6948, 0x6953, 0x6995]
+    );
+    assert_eq!((count, cw), (13, 8));
+
+    let mut placed = 0;
+    for p in &display.instances {
+        if let PrimitiveRef::Hatch(i) = p.source {
+            let h = &drawing.hatches[i];
+            assert_ne!(h.info.space, EntitySpace::OwnedBy(block));
+            let rings = h
+                .boundary_rings(p.transform, 1., &BoundaryLimits::default())
+                .unwrap();
+            classify(&rings, h.style, &TopologyLimits::default()).unwrap();
+            placed += 1;
+        }
+    }
+    assert_eq!(placed, 450);
+}

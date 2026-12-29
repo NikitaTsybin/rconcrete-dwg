@@ -33,7 +33,7 @@ fn space(out: &Dict<'_>, value: EntitySpace) -> PyResult<()> {
     out.set_item("owner_handle", owner)
 }
 
-fn common(out: &Dict<'_>, info: &EntityInfo) -> PyResult<()> {
+pub(super) fn common(out: &Dict<'_>, info: &EntityInfo) -> PyResult<()> {
     copy_fields!(
         out,
         info,

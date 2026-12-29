@@ -1,6 +1,6 @@
 # Rconcrete DWG
 
-[Скачать rconcretedwg 0.3.1 для Windows x64](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.3.1/rconcretedwg-0.3.1-cp310-abi3-win_amd64.whl) · [Установка и примеры для Python](python/README.md)
+[Скачать rconcretedwg 0.4.0 для Windows x64](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.4.0/rconcretedwg-0.4.0-cp310-abi3-win_amd64.whl) · [Установка и примеры для Python](python/README.md)
 
 `rconcrete_dwg` — экспериментальная библиотека Rust без внешних
 зависимостей. Принимает `&[u8]`; читает **AC1015 / R2000: LINE, ARC, CIRCLE,
@@ -12,13 +12,533 @@ R2004 пока имеет только контейнер секций. Отде
 «Импорт *.DWG», общее дерево «DXF / DWG» и тот же источник геометрии для узлов,
 что у DXF. Сам crate остаётся независимым от UI. Полная поддержка DWG не заявляется.
 
+## Версия 0.4.0
+
+В новой версии Rust и Python читают DWG и текстовый DXF по содержимому
+и создают оба формата из одной модели. Добавлены редактируемые размеры,
+штриховки и стили. В расширенном режиме чтения DWG доступны атрибуты
+блоков, сведения о размерах и диагностика. Описание и примеры Python
+собраны в [руководстве к wheel](python/README.md).
+
+- [Подключение в Rust](#подключение-в-rust)
+- [Размеры и штриховки](#размеры-и-штриховки-в-новых-файлах)
+- [Текстовые и размерные стили](#именованные-стили-в-dwg-и-dxf)
+- [Импорт аннотаций](#расширенный-импорт-dwg)
+- [Изменения и ограничения версии](CHANGELOG.md)
+
+### Единый компонент для DXF и DWG
+
+Для размещения содержимого блоков используйте
+`Drawing::modelspace_instances`. `cad::Writer` и прежнее имя `DwgWriter`
+обозначают один и тот же тип.
+
+```rust,ignore
+use rconcrete_dwg::{cad::{self, DimensionSpec, Format, Writer}, Limits};
+let mut w = Writer::default();
+w.add_line("Оси", 2, [0., 0., 0.], [4000., 0., 0.])?;
+let mut size = DimensionSpec::linear([0.; 3], [4000., 0., 0.], [4000., 500., 0.], 0.);
+size.height = 250.;
+w.add_dimension("Размеры", 7, size)?;
+let dwg = w.write(Format::Dwg)?;
+let dxf = w.write(Format::Dxf)?;
+let drawing = cad::read(&dxf, &Limits::default()).map_err(|e| e.to_string())?;
+```
+
+Команда `cargo run --example cad_pair -- target` создаёт два файла
+`target/example-plan.dwg` и `target/example-plan.dxf` по одним исходным данным.
+В примере для обоих файлов проверяется обратное чтение. В существующей
+выходной папке одноимённые демонстрационные файлы будут перезаписаны.
+
+| Операция | Объём поддержки |
+|---|---|
+| Чтение DWG | Существующий `read_drawing`. Расширенные данные DWG доступны через прежние специальные функции. |
+| Чтение текстового DXF | LINE, CIRCLE, ARC, ELLIPSE, LWPOLYLINE, обычные POLYLINE 2D и 3D с VERTEX, TEXT, MTEXT, LAYER, BLOCK и INSERT с массивами. Единицы хранятся без пересчёта. |
+| Создание нового DWG или текстового DXF | R2000, миллиметры, слои и цвета ACI. LINE в 3D, ARC и CIRCLE параллельно XY, LWPOLYLINE с дугами и отметкой, MTEXT, DIMENSION, именованные таблицы STYLE и DIMSTYLE, HATCH. Углы API в радианах. |
+
+При записи в оба формата действует ограничение Windows-1251. Для абзацев
+MTEXT используйте `\P`. В габариты от текста входит точка вставки, фактическое
+очертание зависит от метрик шрифта. Данные записываются без настройки
+совмещения с PDF. Поддержано чтение текстовых DXF с UTF-8 для AC1021+
+и ANSI_1251/ANSI_1252 для старых версий. Без секции HEADER по умолчанию
+предполагается R2000 с неопределёнными единицами. Двоичный DXF отклоняется.
+Пропуски типов в разделах сущностей и блоков доступны в `skipped_features`.
+Не все необязательные свойства поддержаны. В частности, не реализовано
+полное чтение листов, размеров и штриховок DXF. Сериализация нового
+чертежа не обеспечивает сохранение произвольного входного файла после
+редактирования. Старый `write_dwg_from_dxf` по-прежнему принимает только
+специальный обменный профиль FEM. В Python доступны `read`, `read_bytes`, `inspect_annotations` и `Writer`.
+
+### Размеры и штриховки в новых файлах
+
+`cad::Writer::add_dimension` создаёт редактируемый DIMENSION с собственным
+анонимным блоком изображения. Поддержаны линейный размер с поворотом,
+параллельный, радиус и угловой по трём точкам. Обе точки выносных линий
+лежат в одной плоскости XY с размерной линией. Наклон выносных линий
+относительно нормали к размерной линии пока не поддержан.
+
+```rust
+use rconcrete_dwg::{cad::{Writer, DimensionSpec, Format}, hatches::{Boundary,
+    BoundaryGeometry, HatchVertex, Hatch}};
+
+fn example() -> Result<(), String> {
+    let mut w = Writer::default();
+    let mut d = DimensionSpec::linear(
+        [0., 0., 0.], [1800., 0., 0.], [1800., -250., 0.], 0.,
+    );
+    d.height = 125.;
+    d.gap = 5.;
+    d.precision = 0;
+    w.add_dimension("Размеры", 3, d)?;
+    let vertices = [[0.,0.], [1800.,0.], [1800.,300.], [0.,300.]]
+        .into_iter().map(|point| HatchVertex { point, bulge: 0. }).collect();
+    let path = Boundary {
+        flags: 3,
+        geometry: BoundaryGeometry::Polyline {
+            closed: true, bulges_present: false, vertices,
+        },
+        object_handles: vec![],
+    };
+    w.add_hatch("Заливка", 4, Hatch::solid(vec![path]))?;
+    let dwg = w.write(Format::Dwg)?;
+    let dxf = w.write(Format::Dxf)?;
+    assert!(!dwg.is_empty() && !dxf.is_empty());
+    Ok(())
+}
+# example().unwrap();
+```
+
+`DimensionSpec::from_dimension(d, &source.metadata)` принимает размер из
+`read_annotated`. Координаты должны быть в миллиметрах, нормаль +Z.
+Длина вычисляется по точкам, для линейного размера по проекции на его ось.
+В режиме add_dimension без имени стиля DIMLFAC равен 1. В записи используются Standard и индивидуальные
+настройки DSTYLE, в том числе точность, округление и шаблон DIMPOST.
+Для автоматической надписи оставьте `user_text` пустым. Вставка `<>`
+в шаблоне сохраняет вычисляемое значение. В DXF явно переданная позиция
+трёхточечного углового размера получает [признак 128 группы 70](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/GUID-EDD54EAC-A339-4EBA-AEA6-EC8066505E2B.htm).
+Это удерживает надпись при перестроении в AutoCAD. Стиль исходного шрифта,
+оформление всех стрелок и вручную изменённые примитивы исходного блока
+целиком не копируются. Размер длины дуги [ARC_DIMENSION](https://ezdxf.readthedocs.io/en/stable/dxfentities/arcdim.html)
+выходит за пределы AC1015. Попытка записать его возвращает ошибку.
+
+`Hatch::solid` и `Hatch::patterned` принимают контуры с отрезками,
+круговыми дугами или замкнутыми полилиниями с bulge. При построении
+`Pattern` задавайте линии уже с учётом поворота и масштаба в локальной
+системе штриховки. Контуры проходят проверку замыкания и топологии.
+В файл попадают исходные кривые. Наложения, открытые контуры, эллиптические
+и сплайновые рёбра, градиенты и связи с исходными объектами не поддержаны.
+Для независимой копии штриховки вызовите `h.clone().detached()`.
+Это явно удаляет связи с объектами другой базы. Запись создаёт отдельные
+объекты в пространстве модели, без привязки к изменению других примитивов.
+
+### Именованные стили в DWG и DXF
+
+Оба формата используют один каталог. При добавлении стиль получает
+идентификатор новой базы. Обращение по имени не зависит от регистра.
+Ссылки на текст и стрелки разрешаются при регистрации DIMSTYLE. Порядок
+стрелок в массиве соответствует кодам 341–344, то есть выноска, общая,
+первая и вторая. Значение `None` оставляет штатную закрытую стрелку.
+
+```rust
+use rconcrete_dwg::{cad::{Writer, DimStyle, TextStyle, Label, Format,
+    DimensionSpec}, styles::Value};
+# fn example() -> Result<(), String> {
+let mut w = Writer::default();
+let mut t = TextStyle::new("Основной", "isocpeur.ttf");
+t.width_factor = 0.85;
+w.add_text_style(t)?;
+let mut s = DimStyle::new("Узел");
+s.variables.insert(140, Value::Real(3.5)); // DIMTXT
+s.variables.insert(271, Value::Short(1));  // DIMDEC
+s.variables.insert(173, Value::Flag(true)); // DIMSAH
+w.add_dim_style(s, "Основной",
+    [None, None, Some("_Oblique"), Some("_Oblique")])?;
+w.add_styled_mtext("Notes", 7, Label::new([0., 8., 0.], 3.5, "Узел 1"), "Основной")?;
+let d = DimensionSpec::linear([0.; 3], [50., 0., 0.], [50., -8., 0.], 0.);
+w.add_styled_dimension("D", 3, d, "Узел", Default::default())?;
+let dwg = w.write(Format::Dwg)?;
+let dxf = w.write(Format::Dxf)?;
+# assert!(!dwg.is_empty() && !dxf.is_empty());
+# Ok(()) }
+# example().unwrap();
+```
+
+- STYLE сохраняет файл шрифта, Big Font, высоты, ширину, наклон, направление
+  и флаги генерации. Для TrueType поле `truetype` задаёт семейство и флаги
+  начертания. Файлы шрифтов в чертёж не встраиваются.
+- DIMSTYLE использует коды из `styles::DimStyle::variables`. В именованном
+  режиме оформление задают стиль и переданная последним аргументом карта
+  локальных переопределений DSTYLE. Например, `[(144, Value::Real(1.))].into()`
+  задаёт DIMLFAC только для одного объекта. Геометрия, ручной текст, привязка
+  и поворот берутся из `DimensionSpec`. Для новой геометрии изображение блока
+  упрощённое, в частности для закрытой стрелки и автоматической компоновки.
+- Для переноса используйте `w.import_styles(&sheets)?` на новом Writer после
+  `sheets::read_sheets`. Создайте `cad::DimensionPictures::new(&sheets)` один
+  раз. Передайте этот индекс и неизменённый размер из `read_annotated` того же
+  файла в `w.add_imported_dimension(layer, color, dim, &pictures)?`.
+  Поддержаны плоские блоки с нулевой базой, отрезками, дугами и одной видимой
+  надписью MTEXT. Для отдельной надписи используйте `Label::from_mtext` и
+  `add_styled_mtext`. Координаты остаются локальными.
+- Перенос размеров рассчитан на геометрию в миллиметрах. DIMLFAC
+  в таблице сохраняется. Для линейных и радиусных размеров в уже пересчитанной
+  геометрии применяется локальное значение 1. Для углов с явной точкой текста
+  DXF отделяет перемещение текста от изменения радиуса через DIMTMOVE.
+- Профиль R2000 ограничен индексными цветами, именами Windows-1251,
+  стандартной стрелкой и блоками `_Oblique`, `_Open30`. Через XDATA
+  записываются признак аннотативности стиля, знак дуги и фоновая маска надписи.
+  Контексты масштабов объектов, произвольные блоки стрелок, фиксированные
+  выносные линии и все варианты современного DIMSTYLE не поддержаны.
+
+При открытии DXF AutoCAD перестраивает изображение размера. В проверке
+AutoCAD 2021 значения и координаты точки 11 совпали с оригиналом, но
+положение начала текста у части надписей изменилось. Для переноса исходного
+изображения размера с сохранённой надписью выбирайте DWG.
+Подробности проверки приведены в [описании выпуска](CHANGELOG.md).
+
+### Расширенный импорт DWG
+
+Для чтения размеров и однострочных атрибутов используйте `read_annotated`
+в Rust или `inspect_annotations` в Python.
+
+```rust
+use rconcrete_dwg::{read_annotated, Limits};
+
+fn inspect(data: &[u8]) -> rconcrete_dwg::Result<()> {
+    let limits = Limits::default();
+    let a = read_annotated(data, &limits)?;
+    for dim in &a.dimensions {
+        println!("{:X} {:?} {}", dim.info.handle, dim.projected_length()?, dim.measurement);
+    }
+    let display = a.into_display(&limits)?;
+    println!("{} размещений, {} пропущенных записей",
+        display.instances.len(), display.report.records.len());
+    Ok(())
+}
+```
+
+- `a.drawing` сохраняет базовую геометрию. Сцена `display` предназначена для показа.
+  Используйте готовые `display.instances` вместе с `display.drawing`. Повторный
+  обход потеряет привязки значений атрибутов. Размерные линии нельзя использовать
+  для построения расчётных контуров.
+- `dimensions` хранит геометрию, идентификаторы стиля и блока, числовое поле 42 и
+  пользовательский текст. Углы заданы в радианах. `projected_length()` определяет
+  длину в координатах родителя для линейного или параллельного размера. Масштаб
+  размерного стиля к ней не применяется. Видимую подпись берём из графики блока.
+- `attributes.values` содержит ATTRIB, `attributes.definitions` содержит ATTDEF.
+  Функция `attributes::associate` проверяет связи с INSERT и MINSERT.
+- Разбор не перестраивает отсутствующую графику по DIMSTYLE. Неподдержанные
+  варианты и пропуски учитываются отдельно от ошибок структуры и контрольных сумм.
+
+Для текстового отчёта выполните команду в каталоге этой копии.
+Флаг `--records` включает все пропущенные записи с их идентификаторами.
+Флаг `--preview` добавляет данные для схематического вида в плоскости XY.
+
+```powershell
+cargo run --locked --example inspect_annotated -- "путь к файлу.dwg" --records
+```
+
+Пример для Python с установленным пакетом `rconcretedwg`.
+
+```python
+from pathlib import Path
+import rconcretedwg as dwg
+
+r = dwg.inspect_annotations(Path("example.dwg").read_bytes(), check_hatches=True)
+print(len(r["dimensions"]), len(r["attributes"]), len(r["labels"]))
+diag = r["diagnostics"]
+for handle, kind, reason in diag["records"]:
+    print(hex(handle), diag["types"][kind], reason)
+```
+
+Ключи `dimensions` и идентификаторы в отчёте Python целочисленные. Для каждой
+надписи `labels` возвращает исходный текст, точку вставки после преобразований и
+цепочку вставок. `hatch_issues` равно `None`, если проверка границ выключена
+или единицы не определены. Подробности и проверки описаны в [HANDOFF.md](HANDOFF.md).
+
+### Листы и видовые экраны
+
+Отдельный путь чтения для DWG R2007, R2010, R2013 и R2018 сохраняет блоки
+модели и листов, общую сцену и таблицы LAYOUT и VIEWPORT.
+
+```rust
+use rconcrete_dwg::{sheets::read_sheets, Limits};
+
+fn sheets(bytes: &[u8]) -> rconcrete_dwg::Result<()> {
+    let limits = Limits::default();
+    let dwg = read_sheets(bytes, &limits)?;
+    for sheet in dwg.layouts() {
+        let paper = dwg.paper_instances(sheet.handle, &limits)?;
+        for vp in dwg.model_views(sheet.handle)? {
+            let frame = vp.clip_rect()?;
+            let transform = vp.model_to_paper()?;
+            println!("Экран {:X}, границы {:?}, матрица {:?}", vp.info.handle, frame, transform.rows);
+        }
+        println!("{} — {}", sheet.name, paper.len());
+    }
+    Ok(())
+}
+```
+
+`layouts()` возвращает листы в порядке вкладок. `viewport_list()` включает
+общий экран пространства листа. Для показа модели используйте `model_views()`.
+Он исключает общий экран и отключённые виды. Уже размещённую геометрию модели
+берите из `dwg.scene.instances`. Для исходного примитива сначала применяйте
+`placed.transform`, затем матрицу вида, затем отсечение. Отсечение и фильтрацию
+по замороженным слоям выполняет вызывающий код. Координаты остаются в единицах
+файла. При нулевых `paper_mm` библиотека не угадывает размер бумаги.
+
+Проекция ограничена прямоугольными ортогональными видами XY с направлением +Z.
+Для перспективы, отсечения по глубине и фигурных рамок возвращается явная ошибка
+при запросе проекции. Отдельная таблица хранит исходные параметры. Поддержки
+печати CTB/STB и полного воспроизведения шрифтов в этой копии нет.
+
+### Стили и размещение MTEXT
+
+В `read_sheets` таблица `dwg.records.text_styles` содержит записи STYLE.
+По `style_handle` текста доступны имя стиля, файлы шрифтов, фиксированная
+высота, коэффициент ширины, наклон, флаги, семейство и начертание TrueType,
+если они есть в расширенных данных ACAD. Библиотека не открывает файлы шрифтов.
+
+1. Для исходного `MText` вызовите `dwg.format_mtext(entity, &limits)?`, где
+   `limits` имеет тип `plain_text::TextLimits`. Поле `plain.text` содержит
+   строку для поиска, а `runs` — диапазоны байтов UTF-8 и параметры фрагментов.
+   Отчёт `plain.warnings` относится к текстовой версии без оформления.
+2. Передайте результату `layout(entity, placed.transform, measure)`.
+   Функция `measure` принимает `&str` и `&formatted::Format` и возвращает
+   `Result<f64>` с длиной продвижения по строке в локальных единицах.
+   Она должна учитывать высоту, коэффициент ширины и трекинг один раз.
+   Команда `\W` задаёт новое значение ширины. `\H` с суффиксом `x` задаёт
+   высоту относительно текущего фрагмента. Фигурные скобки ограничивают
+   область действия команд.
+3. Для вывода используйте `labels[i].baseline` и векторы `right`, `up`.
+   Преобразование вставки блока в них уже учтено. Матрицу видового экрана
+   применяйте к началу строки как к точке, к осям как к векторам.
+
+Реализованы девять точек привязки и явные разрывы строк. Ширина рамки
+не задаёт масштаб букв. Автоперенос по рамке, шейпинг, отрисовка SHX,
+многоколоночный и вертикальный набор не реализованы. Дроби `\S` пока
+остаются в текстовом виде. Наклон, цвет, выравнивание внутри строки,
+подчёркивание, надчёркивание и зачёркивание передаются в параметрах фрагмента.
+Вывод этих свойств зависит от приложения. Входные TEXT и ATTRIB сохраняют
+ссылки на стили, новый расчёт строк предназначен для MTEXT.
+
+Источники для сверки полей — ODA 5.4.1, разделы 20.4.56 и 28, а также
+описания [STYLE](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/GUID-EF68AF7C-13EF-45A1-8175-ED6CE66C8FC9.htm)
+и [MTEXT](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/GUID-5E5DB93B-F8D3-4433-ADF7-E92E250D2BAB.htm) Autodesk.
+
+### Видимая ширина и габарит MTEXT
+
+Если нужно сверить ширину надписи с полем `extents_width`, используйте
+`Formatted::layout_with_metrics`. Приложение передаёт для каждого фрагмента
+`RunMetrics` в единицах чертежа с учётом высоты и коэффициента ширины.
+
+- `advance` задаёт сдвиг начала следующего фрагмента.
+- `ink` содержит левый и правый края видимых глифов относительно начала фрагмента.
+- `extra` позволяет отдельно учесть контуры непечатаемых знаков в габарите.
+
+В результате `layout` описывает размещение, `ink_bounds` — диапазон видимого
+текста, `metric_bounds` — общий диапазон с дополнительными контурами.
+Для отдельного фрагмента из знаков направления нет сдвига, увеличения высоты
+и команды на рисование. Текст сохраняется в исходной строке. В смешанной строке
+анализ направления остаётся задачей движка шрифтов приложения.
+Сведения о наборе символов из STYLE или команды шрифта доступны в
+`Format::charset`. Они помогают выбрать гарнитуру. Текст уже прочитан в Unicode.
+
+Библиотека не выбирает системные шрифты. Если приложение не передаёт
+дополнительных контуров, габарит может отличаться от сохранённого в DWG.
+Не масштабируйте цифры по этому габариту. Для размещения без сверки ширины
+достаточно прежнего метода `layout`.
+
+### Размеры и отметки при печати
+
+У MTEXT с верхней левой привязкой для обычного горизонтального текста
+первая базовая линия располагается на одну высоту h ниже точки вставки.
+При точном интервале расстояние между базовыми линиями L = 5hf/3.
+Это подтверждено на копиях пяти надписей и двухстрочном образце в
+AutoCAD 2021 с f от 0,75 до 2. См. [описание групп 44 и 73 MTEXT](https://help.autodesk.com/view/ACD/2025/ENU/?guid=GUID-5E5DB93B-F8D3-4433-ADF7-E92E250D2BAB).
+В [пояснении Autodesk о Revit](https://help.autodesk.com/cloudhelp/2026/ENU/Revit-Troubleshooting/files/GUID-30586D7B-ACF9-4883-A409-A36510697CAC.htm)
+отмечено различие измерений высоты у текста и размеров.
+
+Для проверенного экспорта можно отдельно восстановить печатное положение строки.
+От размерной линии до базовой линии в DWG получено g + D. От той же линии
+до верха печатной ячейки в PDF получено g + L. Здесь g — зазор из DIMSTYLE.
+Если A — высота от верхнего края печатной ячейки до базы текста, подъём
+при совмещении равен (g + L − A) − (g + D) = L − A − D.
+
+- Для 456 размеров на листе 5 высота из DIMTXT с учётом DIMSCALE и масштаба
+  вида составляет 53 % от L. В Windows GDI ячейка ISOCPEUR высотой 100
+  даёт высоту M 53 и нижний вынос p 16. Для расчёта D берётся 16/100 от L.
+- При h = 2,5 мм и f = 1,1351943045 шаг равен 4,729976 мм.
+  A = 3,770304 мм получено внутри подложки «400» в PDF. D = 0,756796 мм.
+  Подъём равен 0,202876 мм. В вычисление не входит разница координат файлов.
+- Это частная модель печати для одного чертежа. Установить величину A только по
+  интервалу MTEXT нельзя. Для другой высоты, гарнитуры и другого устройства
+  печати метрики следует получать отдельно. Если они неизвестны, используйте
+  обычную раскладку `layout_with_metrics`.
+
+```rust,ignore
+let profile = rconcrete_dwg::formatted::PrintBaseline::from_cell_metrics(
+    "ISOCPEUR", entity.line_spacing_factor, paper_height, cell, descender, printed_ascent,
+)?;
+let printed = formatted.layout_for_print(entity, transform, profile, measure)?;
+```
+
+Вызывающий код выбирает размеры и отметки нужной высоты на бумаге.
+Профиль сдвигает только первую строку одиночной подписи с верхней левой
+привязкой вдоль местной оси вверх. Направление учитывает преобразования
+блоков. Точка вставки, геометрия, масштаб глифов и интервалы сохраняются.
+
+### Загрузка оригинальных TTF
+
+Загрузчик вынесен в отдельный пакет `fonts` (`rconcrete-dwg-ttf`).
+Его зависимости не входят в основную сборку DWG. Загрузчик получает байты
+явно выбранного файла. Для простых строк он вычисляет шаг и контуры
+каждого символа и работает с `Formatted::layout_with_metrics`.
+
+Поддерживаются отдельные статические TrueType с Unicode-именем гарнитуры,
+таблицами cmap, hmtx, glyf. До 32 МиБ на файл, до 4096 разных символов
+на набор контуров. Нет поддержки коллекций TTC, CFF, WOFF, вариативных
+шрифтов, SHX и сложного набора. Совпадение имени не гарантирует совпадения
+версии.
+
+В Rust передайте байты в `Font::parse`, сверьте `matches` с параметрами
+стиля, соберите поднабор через `prepare` и передайте текст и его формат
+в `Prepared::measure`. Для отрисовки берите `glyph.path`, добавляйте
+`glyph.shift` к локальной абсциссе до масштабирования. Высоту прописной
+задаёт sCapHeight, при его отсутствии используется верхняя граница H.
+Разметка хранит отдельные шаги и точки начала для каждого фрагмента.
+
+Сборка адаптера из корня репозитория
+
+```powershell
+cargo test --manifest-path fonts/Cargo.toml --locked
+cargo build --manifest-path fonts/Cargo.toml --locked --example preview
+cargo build --manifest-path fonts/Cargo.toml --locked --release --target wasm32-unknown-unknown
+wasm-bindgen --target no-modules --no-typescript --out-dir target/ttf-wasm fonts/target/wasm32-unknown-unknown/release/rconcrete_dwg_ttf.wasm
+```
+
+Для браузерной сборки использован wasm-bindgen-cli 0.2.127. В браузере сгенерированный JS и `fonts/web/worker.js` выполняются вместе.
+Нативный пример `preview` принимает путь к TTF и путь к JSON со списком
+семейств. Формат запроса определён в `fonts/src/preview.rs`. Третий и
+четвёртый элементы каждой записи надписи задают высоту и коэффициент ширины.
+
+```json
+[["GOST Common", false, false, [["axis7", "3.7", 3.5, 0.9]]]]
+```
+
+Для локальных регрессионных тестов с закрытыми данными задайте
+`DWG_BACKGROUND_FIXTURE`, `DWG_ISO_TTF`, `DWG_SYMBOL_TTF`, `DWG_ARIAL_TTF`
+и `DWG_GOST_TTF`, затем выполните команду тестов адаптера с
+`-- --include-ignored`. Без последней переменной пропускается сверка
+GOST Common. Оригиналы шрифтов и частные чертежи не включены в пакет.
+
+### Контуры из внешнего шрифта
+
+Для простых однострочных фрагментов слева направо можно вызвать
+`formatted::GlyphRun::simple(text, format, cap_height, lookup)` внутри
+измерителя `layout_with_metrics`. Приложение выбирает гарнитуру по стилю
+и командам MTEXT. Для каждого символа оно возвращает `Some(GlyphMetrics)`
+с шагом и горизонтальными границами рисунка в единицах шрифта.
+Высоту прописной буквы `cap_height` задают в тех же единицах.
+
+Метод возвращает `metrics` для расчёта раскладки, горизонтальные смещения
+`origins` для последовательных символов и масштаб контуров `scale`.
+Смещение уже учитывает коэффициент ширины. Для точки контура (u, v)
+с осью v вверх её положение на чертеже вычисляется по формуле
+
+```text
+baseline + right * (origins[i] + u * scale[0]) + up * (v * scale[1])
+```
+
+Начальный пробел входит в габарит фрагмента. Строка из пробелов сохраняет
+продвижение без видимых контуров. Отсутствие знака в таблице, наклон,
+нестандартный трекинг и управляющие знаки дают явную ошибку. Для сложного
+письма, лигатур и кернинга приложение должно передать собственный измеритель.
+
+Вспомогательный модуль `scripts/preview_glyphs.py`
+читает выбранный пользователем TTF через fontTools. Для сверки с печатью
+есть второй источник — однозначно определяемый поднабор TrueType в PDF
+того же листа. Для этого варианта дополнительно нужен PyMuPDF.
+
+```python
+from scripts.preview_glyphs import from_pdf, from_ttf
+
+chars = set("3.7")
+face = from_ttf("GOST_Common.ttf", chars, "GOST Common")
+# Если файл шрифта отсутствует, для этого листа можно использовать поднабор.
+subset = from_pdf("drawing.pdf", 8, chars, "GOST Common")
+```
+
+Номер страницы начинается с единицы. В поднаборе должны присутствовать
+все запрошенные знаки и однозначная связь Unicode с индексами глифов.
+Установки шрифта и автоматической подмены гарнитуры нет. Отдельные шрифты
+и рисунки знаков в поставку библиотеки не входят. При передаче отчёта
+проверьте права на используемые шрифты.
+
+### Типы и толщины линий
+
+В режиме `read_sheets` таблица `dwg.records.strokes.types` хранит записи LTYPE,
+а `dwg.records.strokes.entities` — свойства исходных объектов. Один и тот же
+объект бывает размещён с разными свойствами в разных вставках. Для конкретного
+размещения в виде XY вызовите `dwg.stroke(placed, vp.height / vp.view_height)?`.
+Здесь `placed` — ссылка на элемент `dwg.scene.instances`. Для объектов из
+`paper_instances` передайте `1.0` вместо отношения высот.
+
+- `weight_mm` — толщина в миллиметрах, не зависящая от масштаба вида.
+  `None` оставляет выбор толщины по умолчанию приложению.
+- `linetype` — ссылка на тип линии. У сплошной линии без ссылки это `None`.
+- `paper_pattern()?` возвращает длины в единицах листа с учётом LTSCALE,
+  масштаба объекта и PSLTSCALE. Положительное число обозначает штрих,
+  отрицательное — пробел, ноль — точку. Пустой вектор означает сплошную линию.
+  Для сложного типа со знаками или текстом возвращается `UnsupportedFeature`.
+
+Учитываются явное назначение, ByLayer, ByBlock и слой 0 при вложенных вставках.
+Экранные переопределения свойств отдельных слоёв в этот расчёт не входят.
+
+### Стили и классы DWG
+
+При вызове `read_annotated` доступны `a.metadata.styles` (DIMSTYLE), `applications`
+(APPID), `classes` (AcDb:Classes) и `header_dimlfac`. При переходе к сцене
+эти таблицы сохраняются в `display.metadata`. Номер класса локален для файла.
+Размеры по длине дуги распознаются по сочетанию типа записи и имён класса
+`ARC_DIMENSION` и `AcDbArcDimension`. Для других пользовательских классов
+диагностика различает графические примитивы и неграфические объекты.
+
+```python
+for handle, d in r["dimensions"].items():
+    style = r["dimstyles"].get(d["style_handle"])
+    if style:
+        print(hex(handle), style["name"], style["dimlfac"], d["dimlfac"])
+for number, c in r["classes"].items():
+    print(number, c["dxf_name"], c["is_entity"])
+```
+
+Переменные стиля в `variables` индексируются по числовым кодам DXF.
+Например, 40 соответствует DIMSCALE, 45 — DIMRND, 140 — DIMTXT, 144 — DIMLFAC.
+В пространстве кодов самого DIMENSION поле 42 содержит сохранённое измерение.
+Отдельное поле `overrides` возвращает замены ACAD/DSTYLE. Пустой словарь
+означает отсутствие замен. Если таблицу приложения или набор замен нельзя
+разобрать однозначно, `overrides` и `dimlfac` для записи равны `None`.
+В Rust эти данные возвращают `d.extension.acad(&a.metadata)`,
+`d.variable(&a.metadata, code)` и `d.dimlfac(&a.metadata)`.
+
+Значение DIMLFAC возвращается как записано. Оно не применяется автоматически
+к координатам, углам или готовой подписи. Отрицательные значения и связь
+листов с видовыми экранами требуют отдельной интерпретации. Чтение стиля
+не заменяет полную регенерацию графики. Для расширенных данных поддержана
+отдельная секция ACAD/DSTYLE с простыми значениями. Смешанные подразделы
+ACAD и расширения сторонних приложений не интерпретируются.
+
+Справка Autodesk по [полям DIMSTYLE](https://help.autodesk.com/view/ACD/2025/ENU/?guid=GUID-F2FAD36F-0CE3-4943-9DAD-A9BCD2AE81DA),
+[индивидуальным заменам](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/GUID-6A4C31C0-4988-499C-B5A4-15582E433B0F.htm)
+и [применению DIMLFAC](https://help.autodesk.com/cloudhelp/2020/ENU/AutoCAD-Core/files/GUID-B6063785-B199-4A9A-8BD7-2108EB0AB7ED.htm).
+
 ## Подключение в Rust
 
 Добавьте зависимость в `Cargo.toml` приложения. Для воспроизводимой сборки можно заменить `tag` на `rev` с полным SHA коммита.
 
 ```toml
 [dependencies]
-rconcrete-dwg = { git = "https://github.com/NikitaTsybin/rconcrete-dwg.git", tag = "v0.3.1" }
+rconcrete-dwg = { git = "https://github.com/NikitaTsybin/rconcrete-dwg.git", tag = "v0.4.0" }
 ```
 
 ```rust
@@ -39,7 +559,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 В приложениях с прежним именем пакета можно сохранить существующие импорты. Для этого вместо строки с `rconcrete-dwg` в разделе `[dependencies]` используйте псевдоним.
 
 ```toml
-mini_fem_dwg_reader = { package = "rconcrete-dwg", git = "https://github.com/NikitaTsybin/rconcrete-dwg.git", tag = "v0.3.1" }
+mini_fem_dwg_reader = { package = "rconcrete-dwg", git = "https://github.com/NikitaTsybin/rconcrete-dwg.git", tag = "v0.4.0" }
 ```
 
 ## Создание DWG с нуля
@@ -109,10 +629,10 @@ handles, словарь и вид, затем выполнить AUDIT и обр
 
 ## Подключение в Python
 
-Для **Windows x64** и стандартного **CPython 3.10+ (64 бита)** доступен [готовый Python-модуль](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.3.1/rconcretedwg-0.3.1-cp310-abi3-win_amd64.whl). Чтобы установить его без компиляции, выполните в PowerShell
+Для **Windows x64** и стандартного **CPython 3.10+ (64 бита)** доступен [готовый Python-модуль](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.4.0/rconcretedwg-0.4.0-cp310-abi3-win_amd64.whl). Чтобы установить его без компиляции, выполните в PowerShell
 
 ```powershell
-python -m pip install --upgrade "https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.3.1/rconcretedwg-0.3.1-cp310-abi3-win_amd64.whl"
+python -m pip install --upgrade "https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.4.0/rconcretedwg-0.4.0-cp310-abi3-win_amd64.whl"
 ```
 
 ```python
@@ -180,14 +700,14 @@ source transparency остаётся raw, layer XRECORD transparency не раз
 
 ## Ограничения и дальнейшие этапы
 
-- Не читаются отдельные SPLINE, DIMENSION/ATTRIB-текст, 3D-тела и часть
+- Не читаются отдельные SPLINE, 3D-тела и часть
   динамических классов. HATCH fixed-type0x4E прочитан; class-based варианты
   остаются skipped. Spline boundary может сохраняться как raw data, но не
   тесселируется: вся геометрическая операция над таким HATCH явно unsupported.
 - Нет декодирования остальных кодовых страниц, загрузки XREF,
   графического UI внутри crate. Приложение использует отдельный CAD-адаптер.
 - Атрибуты INSERT сохраняются Linked(first/last/SEQEND) для R2000 и counted
-  Owned(handles/SEQEND) для modern, их текст не читается.
+  Owned(handles/SEQEND) для modern. Текст однострочных атрибутов доступен через `read_annotated`.
   BLOCK_RECORD проверяется по handle; короткие зарезервированные/anonymous имена
   (`*Paper_Space`, `*D`, `*T`) не подменяются суффиксами, которые добавляет DXF-выгрузка.
 - EED и proxy graphics ограниченно пропускаются, без интерпретации их содержания.
@@ -356,13 +876,14 @@ Autodesk: [OCS](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/G
 python scripts/fetch_fixtures.py target/dwg-research/fixtures
 $env:DWG_READER_FIXTURES = "$PWD/target/dwg-research/fixtures"
 cargo fmt --manifest-path Cargo.toml --check
-cargo test --locked -- --include-ignored --skip external_r2018_fractional_mtext_background
+cargo test --locked -- --include-ignored --skip kr22 --skip print_profile_is_local --skip sheet_fills_close --skip sheet_strokes_match --skip external_r2018_fractional_mtext_background
 cargo build --manifest-path Cargo.toml --target-dir target/dwg-own-reader -j1
 cargo check --manifest-path Cargo.toml --target-dir target/dwg-own-reader --target wasm32-unknown-unknown -j1
 cargo build --manifest-path Cargo.toml --target-dir target/dwg-own-reader --target wasm32-unknown-unknown -j1
 ```
 
-Для проверки фона MTEXT нужен отдельный частный чертёж (`DWG_BACKGROUND_FIXTURE`). Команда выше исключает только этот тест из прогона на общедоступных данных.
+Команда с `--skip` исключает восемь проверок, которым требуется конкретный
+внешний DWG (`DWG_BACKGROUND_FIXTURE`). В обычную поставку он не входит.
 
 Без `--include-ignored` тесты с внешними образцами пропускаются явно; это
 позволяет обычным скалярным тестам работать без сети. Сами тесты ничего не скачивают.
@@ -478,6 +999,14 @@ Background/columns/annotative edge fixtures ещё нужны; графичес�
 в миллиметрах после OCS/INSERT. `h.boundary_rings_ocs(&limits)` даёт исходные OCS
 кольца для pattern clipping; в этом методе tolerance fields задаются в исходных
 единицах. Индексы колец совпадают с `h.paths`.
+
+У круговых рёбер HATCH поля `Edge::Arc.start` и `end` сохраняют исходные углы
+в радианах от оси +X по направлению обхода. Для обхода по часовой стрелке
+(`ccw = false`) при построении кольца оба угла меняют знак в OCS до расчёта
+размаха и применения INSERT. Действительные разрывы сверх допуска стыковки
+по-прежнему приводят к ошибке. Проверка `hatch_issues` охватывает и определения
+в блоках листа, которые не входят в размещения пространства модели.
+
 `hatch_topology::classify(rings, style, &TopologyLimits)` возвращает parents/depths
 и regions с outer/holes: Normal — odd parity и островки, Outer — без островков,
 Ignore — без отверстий. Пересечения/касания/self-intersections не подменяются

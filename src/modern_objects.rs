@@ -69,6 +69,7 @@ pub(crate) fn object_type(reader: &mut BitReader<'_>) -> Result<u16> {
     })
 }
 
+#[cfg(test)]
 fn read_line(
     data: BitReader<'_>,
     end: usize,
@@ -106,14 +107,14 @@ pub struct ModernPrimitives {
 }
 /// Raw modern primitives/metadata. Use into_drawing for bounded common placement.
 pub fn read_modern_primitives(bytes: &[u8], limits: &Limits) -> Result<ModernPrimitives> {
-    read_modern(bytes, limits, true, None)
+    read_modern(bytes, limits, true, None, None)
 }
 
 /// Read raw LINE definitions in R2007/R2010/R2013/R2018. This is not a complete drawing:
 /// no modern units/layer names/root reachability/INSERT expansion is provided yet.
 /// All mapped records are checksum-checked; supported malformed LINE fails atomically.
 pub fn read_modern_lines(bytes: &[u8], limits: &Limits) -> Result<ModernLines> {
-    let data = read_modern(bytes, limits, false, None)?;
+    let data = read_modern(bytes, limits, false, None, None)?;
     Ok(ModernLines {
         version: data.version,
         object_count: data.object_count,
@@ -126,6 +127,7 @@ pub(crate) fn read_modern(
     limits: &Limits,
     curves: bool,
     mut exchange: Option<&mut crate::exchange::Collector>,
+    mut extra: Option<&mut crate::detailed::Extra>,
 ) -> Result<ModernPrimitives> {
     let version = crate::detect_version(bytes)?;
     if !matches!(
@@ -138,8 +140,19 @@ pub(crate) fn read_modern(
             "modern primitive reader requires R2007/R2010/R2013/R2018",
         ));
     }
+    let mut text_bytes = 0;
     let (objects, map, header_bytes) = if version == Version::R2007 {
         let c = crate::r2007_container::open_r2007_container(bytes, limits)?;
+        if let Some(dst) = extra.as_deref_mut() {
+            dst.metadata.classes = crate::classes::read(
+                &c.section("AcDb:Classes")?,
+                version,
+                slice(bytes, 11, 1)?[0],
+                65001,
+                limits,
+                &mut text_bytes,
+            )?;
+        }
         (
             c.section("AcDb:AcDbObjects")?,
             c.section("AcDb:Handles")?,
@@ -151,6 +164,16 @@ pub(crate) fn read_modern(
         )
     } else {
         let c = open_modern_container(bytes, limits)?;
+        if let Some(dst) = extra.as_deref_mut() {
+            dst.metadata.classes = crate::classes::read(
+                &c.section("AcDb:Classes")?,
+                version,
+                slice(bytes, 11, 1)?[0],
+                65001,
+                limits,
+                &mut text_bytes,
+            )?;
+        }
         (
             c.section("AcDb:AcDbObjects")?,
             c.section("AcDb:Handles")?,
@@ -163,7 +186,14 @@ pub(crate) fn read_modern(
     };
     let header = header_bytes
         .as_ref()
-        .map(|data| crate::modern_header::read(data, version, slice(bytes, 11, 1)?[0]))
+        .map(|data| {
+            crate::modern_header::read_with_dimlfac(
+                data,
+                version,
+                slice(bytes, 11, 1)?[0],
+                extra.as_deref_mut(),
+            )
+        })
         .transpose()?;
     if slice(&objects, 0, 4)? != [0xca, 0x0d, 0, 0] {
         return Err(Error::new(
@@ -196,7 +226,6 @@ pub(crate) fn read_modern(
         skipped_features: BTreeMap::new(),
     };
     let mut vertices = 0usize;
-    let mut text_bytes = 0usize;
     let mut hatch_budget = crate::hatches::Budget {
         used: 0,
         limit: limits.max_hatch_items,
@@ -223,7 +252,78 @@ pub(crate) fn read_modern(
                 "zero object type",
             ));
         }
-        if curves && matches!(ty, 1 | 0x2c | 0x23 | 0x4e) {
+        if let Some(dst) = extra
+            .as_deref_mut()
+            .and_then(|e| e.sheets.as_mut())
+            .filter(|_| matches!(ty, 0x52 | 0x22 | 0x39 | 0x35))
+        {
+            let h = location.handle;
+            if ty == 0x35 {
+                let (t, app) =
+                    crate::text_style::read(data, end, h, version, limits, &mut text_bytes)?;
+                if let Some(id) = app {
+                    dst.annotative_apps.insert(h, id);
+                }
+                dst.text_styles.insert(h, t);
+            } else if ty == 0x39 {
+                dst.strokes.types.insert(
+                    h,
+                    crate::strokes::read(data, end, h, version, limits, &mut text_bytes)?,
+                );
+            } else if ty == 0x52 {
+                dst.layouts.insert(
+                    h,
+                    crate::sheets::layout(data, end, h, version, limits, &mut text_bytes)?,
+                );
+            } else {
+                dst.viewports.insert(
+                    h,
+                    crate::sheets::viewport(data, end, h, version, limits, &mut text_bytes)?,
+                );
+            }
+        } else if let Some(dst) = extra.as_deref_mut().filter(|_| matches!(ty, 0x43 | 0x45)) {
+            let result = dst.metadata.table(
+                data,
+                Some(end),
+                location.handle,
+                ty,
+                version,
+                65001,
+                limits,
+                &mut text_bytes,
+            );
+            crate::optional_record(
+                dst.observe(result, ty, location.handle),
+                ty,
+                &mut drawing.skipped_object_types,
+                &mut drawing.skipped_features,
+            )?;
+        } else if let Some(dst) = extra.as_deref_mut().filter(|dst| dst.supports(ty)) {
+            let result = crate::common::CommonEntity::begin_annotated(
+                data,
+                end,
+                location.handle,
+                version,
+                limits,
+            )
+            .and_then(|(c, strings)| {
+                dst.decode(
+                    ty,
+                    c,
+                    Some(strings),
+                    version,
+                    65001,
+                    &mut text_bytes,
+                    limits,
+                )
+            });
+            crate::optional_record(
+                dst.observe(result, ty, location.handle),
+                ty,
+                &mut drawing.skipped_object_types,
+                &mut drawing.skipped_features,
+            )?;
+        } else if curves && matches!(ty, 1 | 0x2c | 0x23 | 0x4e) {
             let result = (|| {
                 if ty == 0x23 {
                     let c = crate::common::CommonEntity::begin_modern(
@@ -233,6 +333,7 @@ pub(crate) fn read_modern(
                         version,
                         limits,
                     )?;
+                    crate::strokes::capture(&c, extra.as_deref_mut())?;
                     drawing.ellipses.push(crate::ellipses::read_common(c)?);
                 } else {
                     let (c, strings) = crate::common::CommonEntity::begin_modern_text(
@@ -242,6 +343,7 @@ pub(crate) fn read_modern(
                         version,
                         limits,
                     )?;
+                    crate::strokes::capture(&c, extra.as_deref_mut())?;
                     match ty {
                         1 => {
                             let value = crate::annotations::read_text(c, Some(strings), 65001)?;
@@ -276,15 +378,25 @@ pub(crate) fn read_modern(
                 Ok(())
             })();
             crate::optional_record(
-                result,
+                if let Some(dst) = extra.as_deref_mut() {
+                    dst.observe(result, ty, location.handle)
+                } else {
+                    result
+                },
                 ty,
                 &mut drawing.skipped_object_types,
                 &mut drawing.skipped_features,
             )?;
         } else if ty == 0x13 {
-            drawing
-                .lines
-                .push(read_line(data, end, location.handle, version, limits)?);
+            let c = crate::common::CommonEntity::begin_modern(
+                data,
+                end,
+                location.handle,
+                version,
+                limits,
+            )?;
+            crate::strokes::capture(&c, extra.as_deref_mut())?;
+            drawing.lines.push(crate::line::read_common(c)?);
         } else if curves && matches!(ty, 0x0a | 0x0b | 0x0f | 0x10 | 6) {
             let c = crate::common::CommonEntity::begin_modern(
                 data,
@@ -293,6 +405,7 @@ pub(crate) fn read_modern(
                 version,
                 limits,
             )?;
+            crate::strokes::capture(&c, extra.as_deref_mut())?;
             if matches!(ty, 0x0a | 0x0b) {
                 if vertices >= limits.max_vertices {
                     return Err(Error::new(
@@ -328,6 +441,7 @@ pub(crate) fn read_modern(
                 version,
                 limits,
             )?;
+            crate::strokes::capture(&c, extra.as_deref_mut())?;
             drawing
                 .inserts
                 .push(crate::insert::read_common(c, limits, ty == 8, true)?);
@@ -349,6 +463,7 @@ pub(crate) fn read_modern(
                 version,
                 limits,
             )?;
+            crate::strokes::capture(&common, extra.as_deref_mut())?;
             if ty == 0x4d {
                 let mut remaining = limits.clone();
                 remaining.max_vertices = limits.max_vertices.saturating_sub(vertices);
@@ -378,6 +493,9 @@ pub(crate) fn read_modern(
                 }
             }
         } else {
+            if let Some(dst) = extra.as_deref_mut() {
+                dst.omit(ty, location.handle, None);
+            }
             *drawing.skipped_object_types.entry(ty).or_insert(0) += 1;
         }
     }

@@ -30,9 +30,11 @@ pub(crate) fn resolved(reader: &mut BitReader<'_>, handle: u64) -> Result<u64> {
     })
 }
 
+#[derive(Clone)]
 pub(crate) struct Streams<'a> {
     pub data: BitReader<'a>,
     pub handles: BitReader<'a>,
+    pub(crate) eed: Option<BitReader<'a>>,
     pub handle: u64,
 }
 
@@ -74,6 +76,7 @@ impl<'a> Streams<'a> {
                 "object handle differs from map",
             ));
         }
+        let mut start = data.clone();
         let mut eed_total = 0usize;
         loop {
             let size = usize::from(data.bit_short()?);
@@ -89,9 +92,11 @@ impl<'a> Streams<'a> {
             data.handle()?;
             data.skip_bytes(size)?;
         }
+        start.restrict(data.position())?;
         Ok(Self {
             data,
             handles,
+            eed: (eed_total > 0).then_some(start),
             handle: own.value,
         })
     }
@@ -114,6 +119,7 @@ impl<'a> Streams<'a> {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct CommonEntity<'a> {
     pub streams: Streams<'a>,
     mode: u64,
@@ -193,7 +199,7 @@ impl<'a> CommonEntity<'a> {
         limits: &Limits,
     ) -> Result<Self> {
         let streams = Streams::begin_modern(reader, end, expected, limits)?;
-        Self::from_modern_streams(streams, version, limits)
+        Self::from_modern_streams(streams, version, limits, false)
     }
     // Experimental text stream path. Numeric primitives retain strict no-string entry.
     pub fn begin_modern_text(
@@ -206,7 +212,21 @@ impl<'a> CommonEntity<'a> {
         let (data_end, strings) = crate::object_streams::split(&reader, end)?;
         let streams = Streams::with_bounds(reader, data_end, end, expected, limits)?;
         Ok((
-            Self::from_modern_streams(streams, version, limits)?,
+            Self::from_modern_streams(streams, version, limits, false)?,
+            strings,
+        ))
+    }
+    pub fn begin_annotated(
+        reader: BitReader<'a>,
+        end: usize,
+        expected: u64,
+        version: crate::Version,
+        limits: &Limits,
+    ) -> Result<(Self, BitReader<'a>)> {
+        let (stop, strings) = crate::object_streams::split(&reader, end)?;
+        let streams = Streams::with_bounds(reader, stop, end, expected, limits)?;
+        Ok((
+            Self::from_modern_streams(streams, version, limits, true)?,
             strings,
         ))
     }
@@ -214,13 +234,31 @@ impl<'a> CommonEntity<'a> {
         mut streams: Streams<'a>,
         version: crate::Version,
         limits: &Limits,
+        allow_preview: bool,
     ) -> Result<Self> {
         let r = &mut streams.data;
         if r.bit()? {
-            return Err(r.error(
-                ErrorKind::UnsupportedFeature,
-                "modern primitive proxy graphics",
-            ));
+            if !allow_preview {
+                return Err(r.error(
+                    ErrorKind::UnsupportedFeature,
+                    "modern primitive proxy graphics",
+                ));
+            }
+            // §20.1. A cached image precedes the semantic entity. Never draw both.
+            let size = if version == crate::Version::R2007 {
+                u64::from(r.u32_le()?)
+            } else {
+                let length = r.bits(3)?;
+                let mut n = 0u64;
+                for i in 0..length {
+                    n |= u64::from(r.byte()?) << (8 * i);
+                }
+                n
+            };
+            if size > limits.max_graphics_bytes as u64 {
+                return Err(r.error(ErrorKind::LimitExceeded, "annotation preview"));
+            }
+            r.skip_bytes(size as usize)?;
         }
         let mode = r.bits(2)?;
         if mode == 3 {
@@ -288,8 +326,23 @@ impl<'a> CommonEntity<'a> {
             shadow_flags,
         })
     }
+    pub(crate) fn stroke(&self) -> Result<crate::strokes::EntityStroke> {
+        // Inspect only the bounded handle stream. Entity readers still consume and
+        // validate their normal streams, without changing the public raw types.
+        let (info, source) = self.clone().read_handles()?;
+        Ok(crate::strokes::EntityStroke {
+            layer: info.layer_handle,
+            source,
+            weight_code: self.lineweight,
+            scale: self.linetype_scale,
+        })
+    }
     pub fn references(&mut self) -> Result<EntityInfo> {
         self.streams.data_finished()?;
+        Ok(self.read_handles()?.0)
+    }
+    fn read_handles(&mut self) -> Result<(EntityInfo, crate::strokes::LineSource)> {
+        use crate::strokes::LineSource;
         let h = self.streams.handle;
         let r = &mut self.streams.handles;
         let space = match self.mode {
@@ -314,9 +367,12 @@ impl<'a> CommonEntity<'a> {
             None
         };
         let layer_handle = resolved(r, h)?;
-        if self.linetype == 3 {
-            resolved(r, h)?;
-        }
+        let source = match self.linetype {
+            0 => LineSource::Layer,
+            1 => LineSource::Block,
+            2 => LineSource::Continuous,
+            _ => LineSource::Explicit(resolved(r, h)?),
+        };
         if self.material == 3 {
             resolved(r, h)?;
         }
@@ -336,22 +392,25 @@ impl<'a> CommonEntity<'a> {
                 resolved(r, h)?;
             }
         }
-        Ok(EntityInfo {
-            handle: h,
-            space,
-            layer_handle,
-            color_index: self.color_index,
-            true_color: self.true_color,
-            transparency: self.transparency,
-            color_book_handle,
-            shadow_flags: self.shadow_flags,
-            shadow_handle,
-            invisible: self.invisible,
-            linetype_scale: self.linetype_scale,
-            lineweight: self.lineweight,
-            previous_entity,
-            next_entity,
-        })
+        Ok((
+            EntityInfo {
+                handle: h,
+                space,
+                layer_handle,
+                color_index: self.color_index,
+                true_color: self.true_color,
+                transparency: self.transparency,
+                color_book_handle,
+                shadow_flags: self.shadow_flags,
+                shadow_handle,
+                invisible: self.invisible,
+                linetype_scale: self.linetype_scale,
+                lineweight: self.lineweight,
+                previous_entity,
+                next_entity,
+            },
+            source,
+        ))
     }
     pub fn finish(mut self) -> Result<EntityInfo> {
         let info = self.references()?;

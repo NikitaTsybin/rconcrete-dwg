@@ -40,9 +40,9 @@ pub fn read_fem_exchange(bytes: &[u8], limits: &Limits) -> Result<FemExchange> {
     let version = detect_version(bytes)?;
     let mut c = Collector::default();
     let drawing = if version == Version::R2000 {
-        read_classic(bytes, limits, Some(&mut c))?
+        read_classic(bytes, limits, Some(&mut c), None)?
     } else {
-        modern_objects::read_modern(bytes, limits, true, Some(&mut c))?.into_drawing()?
+        modern_objects::read_modern(bytes, limits, true, Some(&mut c), None)?.into_drawing()?
     };
     let (owner, id) = c
         .root

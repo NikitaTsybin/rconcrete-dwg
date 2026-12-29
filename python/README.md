@@ -1,22 +1,88 @@
 # rconcretedwg
 
-Модуль для чтения и создания DWG из Python. В готовый пакет входят парсер и средства записи на Rust. Для работы не требуется установленный AutoCAD.
+Модуль для чтения и создания DWG и DXF из Python. В готовый пакет входят парсер и средства записи на Rust. Для работы не требуется установленный AutoCAD.
 
 ## Установка в Windows
 
-Для **Windows x64** и стандартного **CPython 3.10+ (64 бита)** доступен [готовый Python-модуль](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.3.1/rconcretedwg-0.3.1-cp310-abi3-win_amd64.whl). Чтобы установить его без компиляции, выполните в PowerShell
+Для **Windows x64** и стандартного **CPython 3.10+ (64 бита)** доступен [готовый Python-модуль](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.4.0/rconcretedwg-0.4.0-cp310-abi3-win_amd64.whl). Чтобы установить его без компиляции, выполните в PowerShell
 
 ```powershell
-python -m pip install --upgrade "https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.3.1/rconcretedwg-0.3.1-cp310-abi3-win_amd64.whl"
+python -m pip install --upgrade "https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.4.0/rconcretedwg-0.4.0-cp310-abi3-win_amd64.whl"
 ```
 
 Для установки без доступа к сети скачайте файл заранее. Перейдите в папку с ним и выполните
 
 ```powershell
-python -m pip install ".\rconcretedwg-0.3.1-cp310-abi3-win_amd64.whl"
+python -m pip install ".\rconcretedwg-0.4.0-cp310-abi3-win_amd64.whl"
 ```
 
 Проверить установку можно командой `python -c "import rconcretedwg"`. Если модуль доступен, команда завершится без вывода.
+
+## Возможности 0.4.0
+
+`read(path)` и `read_bytes(data)` распознают DWG и текстовый DXF по содержимому.
+`Writer.to_bytes()` сохраняет прежний формат DWG. Вызов
+`Writer.to_bytes(format="dxf")` возвращает текстовый DXF. Метод `write(path)`
+выбирает DXF для расширения `.dxf` без учёта регистра. Для остальных путей
+используется DWG. Занятые файлы не перезаписываются.
+
+### Пример с размерами, заливкой и текстом
+
+```python
+import rconcretedwg as cad
+
+w = cad.Writer()
+w.add_text_style("План", "isocpeur.ttf", width_factor=0.9)
+w.add_dim_style("Размеры", "План", variables={140: 3.5, 271: 0})
+w.add_mtext((0, 15), 3.5, "Узел 1", style="План")
+w.add_line((0, 0), (100, 0))
+w.add_circle((50, 5), 2)
+w.add_hatch([(0, 0), (10, 0), (10, 10), (0, 10)], layer="Заливка", color=4)
+w.add_linear_dimension((0, 0), (100, 0), (100, -10), style="Размеры")
+w.write("node.dwg")
+w.write("node.dxf")
+
+report = cad.inspect_annotations(w.to_bytes(), check_hatches=True)
+for handle, dim in report["dimensions"].items():
+    print(hex(handle), dim["kind"], dim["measurement"])
+```
+
+Методы для точек принимают пары XY или тройки XYZ. В `add_polyline` и
+`add_hatch` используются пары XY и общая отметка `elevation`.
+Все длины при записи задаются в миллиметрах, углы в радианах.
+
+- `add_line(start, end)`, `add_circle(center, radius)` и
+  `add_arc(center, radius, start, end)` создают отрезок, окружность и дугу.
+- `add_text_style(name, font_file)` добавляет STYLE. Семейство и флаги
+  TrueType передаются через `family` и `flags`. Файл шрифта остаётся внешним.
+  `add_mtext(insertion, height, text)` принимает `style`, `rotation`, `width`,
+  `attachment`, `spacing` и `exact`.
+- `add_dim_style(name, text_style="Standard")` добавляет DIMSTYLE.
+  В `variables` ключи соответствуют числовым кодам DXF, флаги задаются
+  через `bool`. В `arrows` передайте четыре значения для выноски, общей,
+  первой и второй стрелки. Поддержаны `None`, `"_Oblique"` и `"_Open30"`.
+- Размеры создаются через `add_linear_dimension(first, second, definition)`,
+  `add_aligned_dimension(first, second, definition)`,
+  `add_radius_dimension(center, chord)` или
+  `add_angular_dimension(center, first, second, arc_point)`.
+  Необязательные параметры включают `style`, `text`, `text_position`, `layer`
+  и `color`. Для линейного размера `rotation` задаёт угол оси проекции.
+- `add_hatch(outline, holes=None)` принимает контур и список контуров
+  отверстий из прямых отрезков. Для узора задайте `pattern` и `lines`.
+  Каждый элемент `lines` содержит угол, начальную точку, вектор шага и
+  список длин штрихов и пробелов со знаком. Например,
+  `pattern="Grid", lines=[(0.0, (0, 0), (0, 2), [])]`.
+- `inspect_annotations(data, check_hatches=False)` принимает байты DWG.
+  Возвращает `dimensions`, `dimstyles`, `attributes`, `labels`, `classes`,
+  `applications`, `header_dimlfac` и `diagnostics`. Сохранённое измерение
+  и видимая подпись размера могут различаться.
+
+Профиль записи ограничен R2000. Выходные файлы создаются заново в пространстве
+модели. Автоматический перенос листов и оформление произвольных чертежей не
+предусмотрены. Чтение DXF ограничено геометрией, блоками и текстом. Семантика
+DIMENSION и HATCH при чтении DXF пока пропускается. AutoCAD может перестроить
+изображение размерного текста при открытии DXF. Расширенные API листов, шрифтов
+и переноса изображений размеров доступны в Rust.
 
 ## Запись
 
@@ -40,7 +106,7 @@ data = plan.to_bytes()  # тот же чертёж в памяти
 print(len(rdwg.read_bytes(data).polyline_contours()))  # 2
 ```
 
-Формат записи — DWG R2000 (AC1015). `Writer` создаёт новый чертёж с полилиниями LWPOLYLINE в пространстве модели. Все координаты в миллиметрах. [Готовый пример](https://github.com/NikitaTsybin/rconcrete-dwg/blob/v0.3.1/python/examples/write_dwg.py) показывает также открытую полилинию с дугой.
+Для записи в DWG и DXF используется R2000 (AC1015). Пример создаёт полилинии LWPOLYLINE в пространстве модели. Все координаты в миллиметрах. [Готовый пример](https://github.com/NikitaTsybin/rconcrete-dwg/blob/v0.4.0/python/examples/write_dwg.py) показывает также открытую полилинию с дугой.
 
 | Параметр `add_polyline` | Что передать |
 |---|---|
@@ -133,7 +199,7 @@ python .\examples\inspect_dwg.py "C:\Чертежи\План.dwg" --layer '!Ко
 Из корня репозитория при установленных Rust, системном линковщике и CPython 3.10+ выполните `python -m pip install ./python`. Можно установить пакет прямо из Git.
 
 ```sh
-python -m pip install "git+https://github.com/NikitaTsybin/rconcrete-dwg.git@v0.3.1#subdirectory=python"
+python -m pip install "git+https://github.com/NikitaTsybin/rconcrete-dwg.git@v0.4.0#subdirectory=python"
 ```
 
 Чтобы собрать собственный wheel, выполните из папки `python` следующие команды.

@@ -13,14 +13,14 @@ pub(crate) fn finite<const N: usize>(p: [f64; N]) -> Result<[f64; N]> {
         Err(invalid("nonfinite derived geometry"))
     }
 }
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
         a[0] * b[1] - a[1] * b[0],
     ]
 }
-fn unit(a: [f64; 3]) -> Result<[f64; 3]> {
+pub(crate) fn unit(a: [f64; 3]) -> Result<[f64; 3]> {
     finite(a)?;
     let max = a.iter().map(|x| x.abs()).fold(0.0, f64::max);
     if max == 0.0 {

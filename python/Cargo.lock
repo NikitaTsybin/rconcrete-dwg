@@ -104,11 +104,11 @@ dependencies = [
 
 [[package]]
 name = "rconcrete-dwg"
-version = "0.3.1"
+version = "0.4.0"
 
 [[package]]
 name = "rconcretedwg"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "pyo3",
  "rconcrete-dwg",

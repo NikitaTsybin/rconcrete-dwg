@@ -4,7 +4,7 @@ use super::{Result, APP, MANIFEST, MODEL};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Record<'a> {
-    pub path: Option<&'a super::PathData>,
+    pub shape: Option<&'a super::Shape>,
     pub kind: &'a str,
     pub tags: Vec<(i16, &'a str)>,
     pub id: u32,
@@ -107,7 +107,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Plan<'_>> {
             continue;
         }
         let next = Record {
-            path: None,
+            shape: None,
             kind: value.trim(),
             tags: Vec::new(),
             id: 0,

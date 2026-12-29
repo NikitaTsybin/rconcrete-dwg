@@ -87,6 +87,13 @@ impl Bits {
         self.byte(code * 16 + (4 - skip) as u8);
         self.raw(&v.to_be_bytes()[skip..]);
     }
+    pub fn tv(&mut self, s: &str) -> Result<()> {
+        let v = super::cp1251(s)?;
+        self.bs((v.len() + 1) as u16);
+        self.raw(&v);
+        self.byte(0);
+        Ok(())
+    }
     pub fn name(&mut self, name: &str) {
         self.bs((name.len() + 1) as u16);
         self.raw(name.as_bytes());

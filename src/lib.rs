@@ -6,7 +6,18 @@
 #![forbid(unsafe_code)]
 
 pub mod annotations;
+pub mod attributes;
+pub mod detailed;
+pub mod diagnostics;
+pub mod dimensions;
+pub mod formatted;
+pub mod sheets;
+pub mod strokes;
+pub mod text_style;
+pub use detailed::{read_annotated, AnnotatedDrawing};
 pub mod bits;
+pub mod cad;
+pub mod classes;
 mod codepages;
 mod common;
 mod crc;
@@ -28,6 +39,7 @@ mod modern_objects;
 mod modern_scene;
 mod modern_tables;
 mod object_streams;
+pub mod overrides;
 mod placement;
 pub mod plain_text;
 mod r2000;
@@ -37,6 +49,7 @@ pub mod r2007_crc;
 pub mod r2007_ecc;
 pub mod r2007_header;
 pub mod r2007_lz;
+pub mod styles;
 mod tables;
 mod text;
 mod version;
@@ -119,12 +132,13 @@ pub struct Drawing {
 /// Other records are counted, not interpreted. No implied unit scaling is applied.
 /// Fails atomically on corrupt supported records; returns no partial geometry on error.
 pub fn read(bytes: &[u8], limits: &Limits) -> Result<Drawing> {
-    read_classic(bytes, limits, None)
+    read_classic(bytes, limits, None, None)
 }
 fn read_classic(
     bytes: &[u8],
     limits: &Limits,
     mut exchange: Option<&mut exchange::Collector>,
+    mut extra: Option<&mut detailed::Extra>,
 ) -> Result<Drawing> {
     if bytes.len() > limits.max_file_bytes {
         return Err(Error::new(ErrorKind::LimitExceeded, 0, "input file size"));
@@ -147,6 +161,7 @@ fn read_classic(
                 "header variables section missing",
             )
         })?,
+        extra.as_deref_mut().map(|a| &mut a.metadata.header_dimlfac),
     )?;
     let map = header
         .sections
@@ -179,6 +194,18 @@ fn read_classic(
     };
     let mut total_vertices = 0usize;
     let mut text_bytes = 0usize;
+    if let Some(dst) = extra.as_deref_mut() {
+        if let Some(section) = drawing.sections.iter().find(|s| s.id == 1 && s.size > 0) {
+            dst.metadata.classes = classes::read(
+                r2000::slice(bytes, section.offset, section.size)?,
+                version,
+                0,
+                drawing.code_page,
+                limits,
+                &mut text_bytes,
+            )?;
+        }
+    }
     let mut hatch_budget = hatches::Budget {
         used: 0,
         limit: limits.max_hatch_items,
@@ -198,7 +225,42 @@ fn read_classic(
                 "zero object type",
             ));
         }
-        if matches!(kind, 1 | 0x2c | 0x23 | 0x4e) {
+        if let Some(dst) = extra.as_deref_mut().filter(|_| matches!(kind, 0x43 | 0x45)) {
+            let result = dst.metadata.table(
+                reader,
+                None,
+                object.handle,
+                kind,
+                version,
+                drawing.code_page,
+                limits,
+                &mut text_bytes,
+            );
+            optional_record(
+                dst.observe(result, kind, object.handle),
+                kind,
+                &mut drawing.skipped_object_types,
+                &mut drawing.skipped_features,
+            )?;
+        } else if let Some(dst) = extra.as_deref_mut().filter(|dst| dst.supports(kind)) {
+            let result = common::CommonEntity::begin(reader, object.handle, limits).and_then(|c| {
+                dst.decode(
+                    kind,
+                    c,
+                    None,
+                    version,
+                    drawing.code_page,
+                    &mut text_bytes,
+                    limits,
+                )
+            });
+            optional_record(
+                dst.observe(result, kind, object.handle),
+                kind,
+                &mut drawing.skipped_object_types,
+                &mut drawing.skipped_features,
+            )?;
+        } else if matches!(kind, 1 | 0x2c | 0x23 | 0x4e) {
             let result = (|| {
                 let common = common::CommonEntity::begin(reader, object.handle, limits)?;
                 match kind {
@@ -239,7 +301,11 @@ fn read_classic(
                 Ok(())
             })();
             optional_record(
-                result,
+                if let Some(dst) = extra.as_deref_mut() {
+                    dst.observe(result, kind, object.handle)
+                } else {
+                    result
+                },
                 kind,
                 &mut drawing.skipped_object_types,
                 &mut drawing.skipped_features,
@@ -302,6 +368,9 @@ fn read_classic(
             })?;
             drawing.lines.push(line);
         } else {
+            if let Some(dst) = extra.as_deref_mut() {
+                dst.omit(kind, object.handle, None);
+            }
             *drawing.skipped_object_types.entry(kind).or_default() += 1;
         }
     }

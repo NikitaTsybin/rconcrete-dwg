@@ -169,7 +169,21 @@ impl Drawing {
     /// Retains an affine transform so nonuniform/mirrored circles are not replaced
     /// by incorrect circular arcs. Units remain original drawing units.
     pub fn modelspace_instances(&self, limits: &Limits) -> Result<Vec<PlacedPrimitive>> {
-        let root = self.header.modelspace_handle;
+        self.place_with_attributes(limits, &BTreeMap::new())
+    }
+    pub(crate) fn place_with_attributes(
+        &self,
+        limits: &Limits,
+        attached: &BTreeMap<u64, Vec<usize>>,
+    ) -> Result<Vec<PlacedPrimitive>> {
+        self.place_root(limits, attached, self.header.modelspace_handle)
+    }
+    pub(crate) fn place_root(
+        &self,
+        limits: &Limits,
+        attached: &BTreeMap<u64, Vec<usize>>,
+        root: u64,
+    ) -> Result<Vec<PlacedPrimitive>> {
         if !self.blocks.contains_key(&root) {
             return Err(error(
                 ErrorKind::InvalidStructure,
@@ -177,7 +191,7 @@ impl Drawing {
             ));
         }
         let owner = |space| match space {
-            EntitySpace::Model => root,
+            EntitySpace::Model => self.header.modelspace_handle,
             EntitySpace::Paper => self.header.paperspace_handle,
             EntitySpace::OwnedBy(h) => h,
         };
@@ -250,6 +264,7 @@ impl Drawing {
             });
         }
         let mut context = Context {
+            attached,
             output: Vec::new(),
             visited: 0,
             blocks: vec![root],
@@ -285,7 +300,8 @@ impl Drawing {
         ])
     }
 }
-struct Context {
+struct Context<'a> {
+    attached: &'a BTreeMap<u64, Vec<usize>>,
     output: Vec<PlacedPrimitive>,
     visited: usize,
     blocks: Vec<u64>,
@@ -343,11 +359,49 @@ fn effective(
     Ok(Some((layer_handle, color)))
 }
 
+fn emit(
+    drawing: &Drawing,
+    context: &mut Context<'_>,
+    source: PrimitiveRef,
+    transform: Affine3,
+    parent_layer: Option<u64>,
+    parent_color: Option<Style>,
+) -> Result<()> {
+    let info = drawing.primitive_info(source)?;
+    let Some((layer_handle, color)) = effective(drawing, info, parent_layer, parent_color)? else {
+        return Ok(());
+    };
+    if let PrimitiveRef::LegacyPolyline(index) = source {
+        if drawing.legacy_polylines[index].fitted() {
+            return Err(error(
+                ErrorKind::UnsupportedFeature,
+                "fitted legacy POLYLINE placement",
+            ));
+        }
+    }
+    context
+        .output
+        .try_reserve(1)
+        .map_err(|_| error(ErrorKind::LimitExceeded, "placed primitive allocation"))?;
+    context.output.push(PlacedPrimitive {
+        source,
+        source_handle: info.handle,
+        transform,
+        layer_handle,
+        color_index: color.index,
+        true_color: color.rgb,
+        color_book_handle: color.book,
+        transparency: info.transparency,
+        insert_path: context.inserts.clone(),
+        block_instance: context.instance,
+    });
+    Ok(())
+}
 #[allow(clippy::too_many_arguments)]
 fn expand(
     drawing: &Drawing,
     groups: &BTreeMap<u64, Vec<Node>>,
-    context: &mut Context,
+    context: &mut Context<'_>,
     block: u64,
     transform: Affine3,
     parent_layer: Option<u64>,
@@ -365,35 +419,14 @@ fn expand(
             context.visited += 1;
             match *node {
                 Node::Primitive(source) => {
-                    let info = drawing.primitive_info(source)?;
-                    let Some((layer_handle, color)) =
-                        effective(drawing, info, parent_layer, parent_color)?
-                    else {
-                        continue;
-                    };
-                    if let PrimitiveRef::LegacyPolyline(index) = source {
-                        if drawing.legacy_polylines[index].fitted() {
-                            return Err(error(
-                                ErrorKind::UnsupportedFeature,
-                                "fitted legacy POLYLINE placement",
-                            ));
-                        }
-                    }
-                    context.output.try_reserve(1).map_err(|_| {
-                        error(ErrorKind::LimitExceeded, "placed primitive allocation")
-                    })?;
-                    context.output.push(PlacedPrimitive {
+                    emit(
+                        drawing,
+                        context,
                         source,
-                        source_handle: info.handle,
                         transform,
-                        layer_handle,
-                        color_index: color.index,
-                        true_color: color.rgb,
-                        color_book_handle: color.book,
-                        transparency: info.transparency,
-                        insert_path: context.inserts.clone(),
-                        block_instance: context.instance,
-                    });
+                        parent_layer,
+                        parent_color,
+                    )?;
                 }
                 Node::Insert(index) => {
                     let insert = &drawing.inserts[index];
@@ -446,6 +479,9 @@ fn expand(
                     let parent_instance = context.instance;
                     for row in 0..insert.rows {
                         for column in 0..insert.columns {
+                            if context.visited >= limits.max_instances {
+                                return Err(error(ErrorKind::LimitExceeded, "MINSERT cell budget"));
+                            }
                             context.visited += 1;
                             context.instance = Some(context.visited);
                             let child_transform = transform
@@ -460,6 +496,37 @@ fn expand(
                                 Some(color),
                                 limits,
                             )?;
+                            // ATTRIB insertion is already in its parent's coordinates. For arrays,
+                            // translate by the cell offset, without applying the owning INSERT twice.
+                            if let Some(indices) = context.attached.get(&i.handle) {
+                                let mut absolute = transform;
+                                if column != 0 || row != 0 {
+                                    let mut local = Affine3::IDENTITY;
+                                    let origin = Affine3::from_insert(insert, [0.; 3], 0, 0)?;
+                                    let cell = Affine3::from_insert(insert, [0.; 3], column, row)?;
+                                    for j in 0..3 {
+                                        local.rows[j][3] = cell.rows[j][3] - origin.rows[j][3];
+                                    }
+                                    absolute = transform.compose(local)?;
+                                }
+                                for &idx in indices {
+                                    if context.visited >= limits.max_instances {
+                                        return Err(error(
+                                            ErrorKind::LimitExceeded,
+                                            "attribute instance budget",
+                                        ));
+                                    }
+                                    context.visited += 1;
+                                    emit(
+                                        drawing,
+                                        context,
+                                        PrimitiveRef::Text(idx),
+                                        absolute,
+                                        Some(layer),
+                                        Some(color),
+                                    )?;
+                                }
+                            }
                         }
                     }
                     context.instance = parent_instance;

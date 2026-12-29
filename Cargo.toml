@@ -1,10 +1,10 @@
 [package]
 name = "rconcrete-dwg"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 publish = false
 repository = "https://github.com/NikitaTsybin/rconcrete-dwg"
-description = "Bounded DWG geometry reader and R2000 writer for Rust and WebAssembly"
+description = "DWG and DXF geometry reader and R2000 writer for Rust and WebAssembly"
 
 [workspace]
 

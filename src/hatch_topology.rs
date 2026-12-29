@@ -180,14 +180,24 @@ impl Builder<'_> {
                 start,
                 end,
                 ccw,
-            } => self.curve(
-                ring,
-                *center,
-                [*radius, 0.],
-                [0., *radius],
-                *start,
-                signed_sweep(*start, *end, *ccw)?,
-            ),
+            } => {
+                // A circular HATCH edge measures both angles in its traversal
+                // direction. Convert both to the positive-CCW OCS basis before
+                // computing the sweep, including intervals crossing zero.
+                let (from, to) = if *ccw {
+                    (*start, *end)
+                } else {
+                    (-*start, -*end)
+                };
+                self.curve(
+                    ring,
+                    *center,
+                    [*radius, 0.],
+                    [0., *radius],
+                    from,
+                    signed_sweep(from, to, *ccw)?,
+                )
+            }
             Edge::Ellipse {
                 center,
                 major,
@@ -563,3 +573,67 @@ pub fn classify(rings: &[Vec<Point>], style: u16, limits: &TopologyLimits) -> Re
 
 // Pattern definitions are already expressed in final OCS angle/spacing/phase.
 pub use crate::hatch_pattern::{pattern_segments, PatternLimits};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+
+    fn builder(limits: &BoundaryLimits) -> Builder<'_> {
+        Builder {
+            transform: Affine3::IDENTITY,
+            ocs: crate::geometry::Ocs::new([0., 0., 1.]).unwrap(),
+            elevation: 0.,
+            unit: 1.,
+            limits,
+            used: 0,
+        }
+    }
+
+    fn arc(start: f64, end: f64, ccw: bool) -> Edge {
+        Edge::Arc {
+            center: [0., 0.],
+            radius: 2.,
+            start,
+            end,
+            ccw,
+        }
+    }
+
+    #[test]
+    fn circular_edges_measure_angles_in_their_traversal_direction() {
+        let limits = BoundaryLimits::default();
+        for ccw in [false, true] {
+            let sign = if ccw { 1. } else { -1. };
+            let edge = arc(FRAC_PI_2, PI, ccw);
+            let mut ring = vec![[0., 2. * sign]];
+            let mut b = builder(&limits);
+            b.edge(&mut ring, &edge).unwrap();
+            assert!(ring.iter().all(|p| p[0] <= 1e-12 && p[1] * sign >= -1e-12));
+            assert!(distance(*ring.last().unwrap(), [-2., 0.]) < 1e-12);
+            // Real gaps must not be bridged to make a fill.
+            assert!(b.edge(&mut vec![[0., 2. * sign + 1e-4]], &edge).is_err());
+        }
+    }
+
+    #[test]
+    fn clockwise_arc_crosses_zero_in_ocs_before_reflection() {
+        let limits = BoundaryLimits::default();
+        let mut b = builder(&limits);
+        b.transform.rows[0][0] = -1.;
+        let mut path = vec![];
+        b.edge(&mut path, &arc(7. * FRAC_PI_4, FRAC_PI_4, false))
+            .unwrap();
+        let d = 2_f64.sqrt();
+        assert!(distance(path[0], [-d, d]) < 1e-12);
+        assert!(distance(*path.last().unwrap(), [-d, -d]) < 1e-12);
+        assert!(path.iter().all(|p| p[0] <= -d + 1e-12));
+        assert!(path.windows(2).all(|p| p[0][1] > p[1][1]));
+
+        let mut circle = vec![];
+        b.edge(&mut circle, &arc(0., TAU, false)).unwrap();
+        assert!(circle.len() >= 33);
+        assert!(circle[1][1] < 0.);
+        assert!(distance(circle[0], *circle.last().unwrap()) < 1e-12);
+    }
+}

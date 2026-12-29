@@ -219,6 +219,13 @@ fn numeric(command: char, arg: &str, at: usize) -> Result<()> {
 }
 
 pub fn normalize(text: &str, limits: &TextLimits) -> Result<PlainText> {
+    scan(text, limits, |_, _, _| Ok(()))
+}
+pub(crate) fn scan(
+    text: &str,
+    limits: &TextLimits,
+    mut emit: impl FnMut(usize, char, &str) -> Result<()>,
+) -> Result<PlainText> {
     if text.len() > limits.max_input_bytes {
         return Err(error(ErrorKind::LimitExceeded, 0, "CAD text input bytes"));
     }
@@ -241,6 +248,7 @@ pub fn normalize(text: &str, limits: &TextLimits) -> Result<PlainText> {
             .ok_or_else(|| error(ErrorKind::InvalidEncoding, i, "CAD UTF8 boundary"))?;
         i += c.len_utf8();
         if c == '{' {
+            emit(writer.result.text.len(), c, "")?;
             depth += 1;
             if depth > limits.max_group_depth {
                 return Err(error(
@@ -259,6 +267,7 @@ pub fn normalize(text: &str, limits: &TextLimits) -> Result<PlainText> {
                     "unmatched CAD text closing brace",
                 ));
             }
+            emit(writer.result.text.len(), c, "")?;
             depth -= 1;
             continue;
         }
@@ -290,7 +299,10 @@ pub fn normalize(text: &str, limits: &TextLimits) -> Result<PlainText> {
                 'p' => writer.push('±', at)?,
                 'c' => writer.push('∅', at)?,
                 '%' => writer.push('%', at)?,
-                'u' | 'o' => writer.warn(Warning::FormattingOmitted(code)),
+                'u' | 'o' => {
+                    emit(writer.result.text.len(), '%', &text[i - 1..i])?;
+                    writer.warn(Warning::FormattingOmitted(code))
+                }
                 '0'..='9' => {
                     let end = i.checked_add(2).ok_or_else(|| {
                         error(ErrorKind::LimitExceeded, at, "numeric CAD percent size")
@@ -347,7 +359,10 @@ pub fn normalize(text: &str, limits: &TextLimits) -> Result<PlainText> {
             'P' => writer.push('\n', at)?,
             '~' => writer.push(' ', at)?, // Same plain-space policy as existing DXF decode_text.
             '\\' | '{' | '}' => writer.push(code, at)?,
-            'L' | 'l' | 'O' | 'o' | 'K' | 'k' => writer.warn(Warning::FormattingOmitted(code)),
+            'L' | 'l' | 'O' | 'o' | 'K' | 'k' => {
+                emit(writer.result.text.len(), code, "")?;
+                writer.warn(Warning::FormattingOmitted(code))
+            }
             'f' | 'F' | 'H' | 'W' | 'T' | 'Q' | 'A' | 'C' | 'c' => {
                 let (arg, end) = argument(text, i, at, limits)?;
                 if arg.is_empty() || arg.contains(['{', '}']) {
@@ -360,6 +375,7 @@ pub fn normalize(text: &str, limits: &TextLimits) -> Result<PlainText> {
                 if !matches!(code, 'f' | 'F') {
                     numeric(code, arg, at)?;
                 }
+                emit(writer.result.text.len(), code, arg)?;
                 writer.warn(Warning::FormattingOmitted(code));
                 i = end;
             }

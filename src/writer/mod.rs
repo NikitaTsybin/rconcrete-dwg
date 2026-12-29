@@ -1,8 +1,14 @@
 //! AC1015 writer for the external editor exchange profile, ODA 5.4.1 §§20,28.
 mod bits;
+mod dimension;
+mod hatch;
+pub use dimension::{DimensionPictures, DimensionSpec};
 mod builder;
+mod catalog;
 pub use builder::DwgWriter;
-use builder::PathData;
+pub use builder::Label;
+use builder::Shape;
+mod ascii;
 mod container;
 mod dxf;
 use bits::Bits;
@@ -118,6 +124,12 @@ fn tables<'a>(p: &'a Plan<'a>, out: &mut Records) -> Result<BTreeMap<&'a str, u3
         1,
         control(50, 1, &layers.values().copied().collect::<Vec<_>>())?,
     );
+    if !p.blocks.is_empty() || p.manifest.is_some() {
+        out.insert(
+            9,
+            control(48, 9, &p.blocks.values().copied().collect::<Vec<_>>())?,
+        );
+    }
     if p.manifest.is_none() {
         return Ok(layers);
     }
@@ -127,16 +139,18 @@ fn tables<'a>(p: &'a Plan<'a>, out: &mut Records) -> Result<BTreeMap<&'a str, u3
     app.handle(5, 0);
     out.insert(p.app, app.record()?);
     out.insert(3, control(66, 3, &[42, 48, 49, 102, 221, 222, p.app])?);
-    out.insert(
-        9,
-        control(48, 9, &p.blocks.values().copied().collect::<Vec<_>>())?,
-    );
+
     Ok(layers)
 }
 
 fn polyline(b: &mut Bits, r: &Record<'_>) -> Result<()> {
-    if let Some(path) = r.path {
-        return encode_vertices(b, &path.vertices, path.z, usize::from(path.closed));
+    if let Some(Shape::Path {
+        vertices,
+        z,
+        closed,
+    }) = r.shape
+    {
+        return encode_vertices(b, vertices, *z, usize::from(*closed));
     }
     let mut vertices = Vec::<[f64; 3]>::new();
     let mut previous = 0;
@@ -211,6 +225,15 @@ fn entity(
         "BLOCK" => 4,
         "ENDBLK" => 5,
         "INSERT" => 7,
+        "LINE" => 19,
+        "ARC" => 17,
+        "CIRCLE" => 18,
+        "MTEXT" => 44,
+        "HATCH" => 78,
+        "DIMENSION" => match r.shape {
+            Some(Shape::Dim(x)) => x.ty,
+            _ => return Err("DIMENSION geometry".into()),
+        },
         "POINT" => 27,
         "LWPOLYLINE" => 77,
         name => return Err(format!("Unsupported FEM entity: {name}")),
@@ -228,18 +251,25 @@ fn entity(
         b.handle(5, app);
         b.raw(&data);
     }
+    if let Some(Shape::Dim(x)) = r.shape {
+        x.eed(&mut b)?;
+    }
     b.bs(0); // End of extended data
     b.put(0, 1);
     b.put(if owner == MODEL { 2 } else { 0 }, 2);
     b.bl(0);
     b.put(0, 1); // explicit previous / next references
-    b.bs(256);
+    b.bs(if owner != MODEL && app == 0 && r.shape.is_some() {
+        0
+    } else {
+        256
+    });
     b.bd(1.);
     b.put(0, 4);
     b.bs(0);
     b.byte(29);
     match kind {
-        4 => b.name(r.get(2)?),
+        4 => b.name(block_name(r.get(2)?)),
         5 => {}
         7 => {
             if [41, 42, 43].into_iter().any(|code| r.n(code, 1.) != Ok(1.)) {
@@ -249,6 +279,69 @@ fn entity(
             b.put(3, 2);
             b.bd(r.n(50, 0.)?.to_radians());
             b.point([0., 0., 1.]);
+            b.put(0, 1);
+        }
+        19 => {
+            let Some(Shape::Line(a, e)) = r.shape else {
+                return Err("LINE geometry".into());
+            };
+            let zero = a[2] == 0. && e[2] == 0.;
+            b.put(u8::from(zero), 1);
+            for j in 0..if zero { 2 } else { 3 } {
+                b.raw(&a[j].to_le_bytes());
+                b.put(3, 2);
+                b.raw(&e[j].to_le_bytes());
+            }
+            b.put(3, 2); // default thickness and normal
+        }
+        17 | 18 => {
+            let Some(Shape::Round {
+                center,
+                radius,
+                angles,
+            }) = r.shape
+            else {
+                return Err("Curve geometry".into());
+            };
+            b.point(*center);
+            b.bd(*radius);
+            b.put(3, 2);
+            if let Some([start, end]) = angles {
+                b.bd(*start);
+                b.bd(*end);
+            }
+        }
+        78 => {
+            let Some(Shape::Hatch(h)) = r.shape else {
+                return Err("HATCH geometry".into());
+            };
+            hatch::Sink::Dwg(&mut b).emit(h)?;
+        }
+        21 | 22 | 23 | 25 => {
+            let Some(Shape::Dim(x)) = r.shape else {
+                return Err("DIMENSION geometry".into());
+            };
+            x.dwg(&mut b)?;
+        }
+        44 => {
+            let Some(Shape::Label(t, _)) = r.shape else {
+                return Err("MTEXT geometry".into());
+            };
+            b.point(t.insertion);
+            b.point([0., 0., 1.]);
+            b.point(t.axis());
+            b.bd(t.width);
+            b.bd(t.height);
+            b.bs(t.attachment);
+            b.bs(1);
+            b.bd(0.);
+            b.bd(0.);
+            let val = cp1251(&t.text)?;
+            b.bs((val.len() + 1) as u16);
+            b.raw(&val);
+            b.byte(0);
+            b.bs(if t.exact_spacing { 2 } else { 1 });
+            b.bd(t.line_spacing_factor);
             b.put(0, 1);
         }
         27 => {
@@ -267,12 +360,27 @@ fn entity(
         b.handle(4, h);
     }
     b.handle(5, layer);
+    if let Some(Shape::Label(_, style)) = r.shape {
+        b.handle(5, style.id);
+    }
+    if let Some(Shape::Dim(x)) = r.shape {
+        b.handle(5, x.binding.as_ref().map_or(43, |v| v.style.id));
+    }
     if let Some(h) = block {
         b.handle(5, h);
     }
     b.record()
 }
 
+// AutoCAD allocates the numeric suffix of an anonymous DWG name on
+// opening. In DXF the complete name links the dimension to the picture.
+fn block_name(name: &str) -> &str {
+    if name.starts_with("*D") {
+        "*D"
+    } else {
+        name
+    }
+}
 fn block_header(
     name: &str,
     h: u32,
@@ -280,8 +388,9 @@ fn block_header(
     items: &[Record<'_>],
     inserts: &[u32],
 ) -> Result<Vec<u8>> {
-    let mut b = symbol(49, h, name)?;
-    b.put(0, 5);
+    let mut b = symbol(49, h, block_name(name))?;
+    b.put(u8::from(name.starts_with("*D")), 1);
+    b.put(0, 4);
     b.point([0.; 3]);
     b.bs(0);
     for _ in inserts {
@@ -307,12 +416,15 @@ fn block_header(
 /// Expects the FEM template, generated handles, millimetres, RCONCRETE_FEM
 /// XDATA and XRECORD. This is not a general-purpose DXF converter.
 pub fn write_dwg_from_dxf(dxf: &[u8]) -> Result<Vec<u8>> {
-    encode_plan(dxf::parse(dxf)?)
+    encode_plan(dxf::parse(dxf)?, None)
 }
 
-fn encode_plan(p: Plan<'_>) -> Result<Vec<u8>> {
+fn encode_plan(p: Plan<'_>, catalog: Option<&catalog::Catalog>) -> Result<Vec<u8>> {
     let mut records = Records::new();
     let layers = tables(&p, &mut records)?;
+    if let Some(cat) = catalog {
+        cat.binary(&mut records)?;
+    }
     if let Some(record) = &p.manifest {
         records.insert(MANIFEST, manifest(record)?);
     }
@@ -360,6 +472,15 @@ fn encode_plan(p: Plan<'_>) -> Result<Vec<u8>> {
             let target = match r.kind {
                 "INSERT" if h == MODEL => Some(*p.blocks.get(r.get(2)?).ok_or("Missing block")?),
                 "POINT" | "LWPOLYLINE" => None,
+                "DIMENSION" if h == MODEL => match r.shape {
+                    Some(Shape::Dim(x)) => Some(
+                        *p.blocks
+                            .get(x.name.as_str())
+                            .ok_or("Missing dimension block")?,
+                    ),
+                    _ => return Err("Missing dimension".into()),
+                },
+                "LINE" | "ARC" | "CIRCLE" | "MTEXT" | "HATCH" if r.shape.is_some() => None,
                 _ => return Err(format!("Unsupported FEM entity: {}", r.kind)),
             };
             let links = [
