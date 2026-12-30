@@ -1,5 +1,7 @@
 # Изменения 0.5.1
 
+[Релиз v0.5.1, Python wheel и SHA-256](https://github.com/NikitaTsybin/rconcrete-dwg/releases/tag/v0.5.1) · [Ревизия 917459e](https://github.com/NikitaTsybin/rconcrete-dwg/commit/917459ec98b6b064cb211cda2360b35cdc3b7be6)
+
 * Rust получил `cad::read_with_options` и `cad::read_document_with_options`. Сигнатуры `read` и `read_document` сохранены. Настройки Python доступны как необязательные именованные аргументы.
 * Текстовый DXF без декларации кодировки и версии сначала проверяется как UTF-8. Резерв по умолчанию — Windows-1252. Поддержаны выбор резерва, принудительная кодировка и отчёт о способе выбора.
 * LWPOLYLINE без группы 90 читается с предупреждением. Доступен строгий режим. Проверки заданного числа вершин, координат и лимитов сохраняются.

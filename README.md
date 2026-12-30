@@ -2,7 +2,7 @@
 
 Самостоятельная библиотека Rust для чтения DWG и текстового DXF и создания чертежей R2000. Доступны [Python](python/README.md) и сборка для WebAssembly.
 
-[Релиз v0.5.0 на GitHub](https://github.com/NikitaTsybin/rconcrete-dwg/releases/tag/v0.5.0) содержит проверенный Python wheel для Windows x64 и его SHA-256. При переходе с 0.4.0 учтите [несовместимые изменения API](CHANGELOG.md#несовместимые-изменения).
+[Релиз v0.5.1 на GitHub](https://github.com/NikitaTsybin/rconcrete-dwg/releases/tag/v0.5.1) содержит проверенный Python wheel для Windows x64 и его SHA-256. При переходе с 0.4.0 учтите [несовместимые изменения API](CHANGELOG.md#несовместимые-изменения).
 
 [Изменения API](CHANGELOG.md) · [Пример с двумя приложениями](examples/metadata.rs) · [Проверки](VALIDATION.md)
 
@@ -642,11 +642,11 @@ ACAD и расширения сторонних приложений не инт
 
 ## Подключение в Rust
 
-Для подключения предыдущего выпуска 0.5.0 по тегу GitHub добавьте зависимость в `Cargo.toml`.
+Для подключения версии 0.5.1 по тегу GitHub добавьте зависимость в `Cargo.toml`.
 
 ```toml
 [dependencies]
-rconcrete-dwg = { git = "https://github.com/NikitaTsybin/rconcrete-dwg.git", tag = "v0.5.0" }
+rconcrete-dwg = { git = "https://github.com/NikitaTsybin/rconcrete-dwg.git", tag = "v0.5.1" }
 ```
 
 Для сборки 0.5.1 с локальной копией укажите путь к библиотеке в `Cargo.toml`.
