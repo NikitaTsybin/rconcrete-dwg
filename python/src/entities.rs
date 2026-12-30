@@ -162,25 +162,7 @@ pub(super) fn list<'py>(
         d.set_item("vertices", vertices)?;
     });
     append_kind!("TEXT", &drawing.texts, |v, d| {
-        common(&d, &v.info)?;
-        copy_fields!(
-            d,
-            v,
-            insertion,
-            alignment,
-            elevation,
-            extrusion,
-            thickness,
-            rotation,
-            height,
-            oblique,
-            width_factor,
-            generation,
-            horizontal,
-            vertical,
-            style_handle
-        );
-        cad_text(&d, "text", &v.text)?;
+        text_fields(&d, v)?;
     });
     append_kind!("MTEXT", &drawing.mtexts, |v, d| {
         common(&d, &v.info)?;
@@ -369,4 +351,27 @@ fn hatch_edge<'py>(py: Python<'py>, edge: &Edge) -> PyResult<Dict<'py>> {
         }
     }
     Ok(out)
+}
+
+pub(super) fn text_fields(d: &Dict<'_>, v: &rconcrete_dwg::Text) -> PyResult<()> {
+    common(d, &v.info)?;
+    copy_fields!(
+        d,
+        v,
+        insertion,
+        alignment,
+        elevation,
+        extrusion,
+        thickness,
+        rotation,
+        height,
+        oblique,
+        width_factor,
+        generation,
+        horizontal,
+        vertical,
+        style_handle
+    );
+    cad_text(d, "text", &v.text)?;
+    Ok(())
 }

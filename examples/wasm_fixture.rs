@@ -208,3 +208,54 @@ pub extern "C" fn verify_fixture() -> u32 {
     }
     0
 }
+
+/// Run the same UTF-8 attribute/vertex fixture as the native and wheel tests.
+#[no_mangle]
+pub extern "C" fn verify_dxf() -> u32 {
+    use rconcrete_dwg::cad::{self, DiagnosticKind, DxfEncoding, ReadOptions};
+    let limits = Limits::default();
+    let options = ReadOptions {
+        fallback_encoding: DxfEncoding::Windows1251,
+        ..Default::default()
+    };
+    let Ok(result) = cad::read_document_with_options(
+        include_bytes!("../tests/data/insert.dxf"),
+        &limits,
+        &options,
+    ) else {
+        return 1;
+    };
+    let Some(report) = result.dxf else { return 2 };
+    if report.used_fallback()
+        || report.attributes.values.len() != 2
+        || report.diagnostics.len() != 1
+        || report.diagnostics[0].kind != DiagnosticKind::RecoveredVertexCount
+    {
+        return 3;
+    }
+    let Ok(instances) = result.drawing.modelspace_instances(&limits) else {
+        return 4;
+    };
+    if instances.len() != 3
+        || !instances.iter().any(|p| {
+            p.source_handle == 0x21
+                && p.color_index == 4
+                && p.transform.point([94., 202., 0.]).ok() == Some([94., 202., 0.])
+        })
+    {
+        return 5;
+    }
+    let raw = b"0\nSECTION\n2\nENTITIES\n0\nSPLINE\n8\n\xce\xf1\xe8\n0\nENDSEC\n0\nEOF\n";
+    let Ok(r) = cad::read_with_options(raw, &limits, &options) else {
+        return 6;
+    };
+    if !r.dxf.is_some_and(|d| {
+        d.used_fallback()
+            && d.diagnostics
+                .first()
+                .is_some_and(|diag| diag.layer.as_deref() == Some("Оси"))
+    }) {
+        return 7;
+    }
+    0
+}

@@ -112,6 +112,24 @@ fn corpus_both_read_modes() {
         }
         let a = geometry.unwrap_or_else(|e| panic!("{file} geometry: {e}"));
         let b = document.unwrap_or_else(|e| panic!("{file} metadata: {e}"));
+        if matches!(
+            file,
+            "example_2000.dxf" | "example-2007.dxf" | "example-2018.dxf"
+        ) {
+            let report = cad::read_with_options(&bytes, &limits, &Default::default())
+                .unwrap()
+                .dxf
+                .unwrap();
+            let attrs = &report.attributes;
+            assert_eq!(attrs.definitions.len(), 3);
+            assert_eq!(attrs.values.len(), 2);
+            let links = rconcrete_dwg::attributes::associate(&a, attrs, &limits).unwrap();
+            let value = &attrs.values[links[&0x190][0]];
+            assert_eq!(value.text.info.handle, 0x192);
+            assert_eq!(value.tag.as_ascii(), Some("ETIKEDO"));
+            assert!(a.texts.iter().any(|t| t.info.handle == 0x192));
+            assert_eq!(a.texts, b.texts);
+        }
         let m = b.metadata.as_ref().unwrap();
         if check_sparse(file, m) {
             for format in [Format::Dwg, Format::Dxf] {

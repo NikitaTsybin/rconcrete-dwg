@@ -43,24 +43,54 @@ pub fn detect(bytes: &[u8]) -> Result<Format> {
         "expected DWG or text DXF",
     ))
 }
+mod report;
+pub use report::*;
+
+/// Read geometry with default DXF settings.
 pub fn read(bytes: &[u8], limits: &Limits) -> Result<Drawing> {
-    if bytes.len() > limits.max_file_bytes {
-        return Err(Error::new(ErrorKind::LimitExceeded, 0, "input file size"));
-    }
-    match detect(bytes)? {
-        Format::Dwg => crate::read_drawing(bytes, limits),
-        Format::Dxf => dxf::read(bytes, limits, false),
-    }
+    Ok(read_with_options(bytes, limits, &ReadOptions::default())?.drawing)
 }
 
 /// Read geometry plus user data. The ordinary read path does not decode user data.
 pub fn read_document(bytes: &[u8], limits: &Limits) -> Result<Drawing> {
+    Ok(read_document_with_options(bytes, limits, &ReadOptions::default())?.drawing)
+}
+
+pub fn read_with_options(
+    bytes: &[u8],
+    limits: &Limits,
+    options: &ReadOptions,
+) -> Result<ReadReport> {
+    import(bytes, limits, options, false)
+}
+pub fn read_document_with_options(
+    bytes: &[u8],
+    limits: &Limits,
+    options: &ReadOptions,
+) -> Result<ReadReport> {
+    import(bytes, limits, options, true)
+}
+fn import(
+    bytes: &[u8],
+    limits: &Limits,
+    options: &ReadOptions,
+    metadata: bool,
+) -> Result<ReadReport> {
     if bytes.len() > limits.max_file_bytes {
         return Err(Error::new(ErrorKind::LimitExceeded, 0, "input file size"));
     }
     if detect(bytes)? == Format::Dxf {
-        return dxf::read(bytes, limits, true);
+        return dxf::read(bytes, limits, metadata, options);
     }
+    let drawing = if metadata {
+        dwg_document(bytes, limits)?
+    } else {
+        crate::read_drawing(bytes, limits)?
+    };
+    Ok(ReadReport { drawing, dxf: None })
+}
+
+fn dwg_document(bytes: &[u8], limits: &Limits) -> Result<Drawing> {
     let mut metadata = crate::metadata::Collector::default();
     let mut doc = if crate::detect_version(bytes)? == crate::Version::R2000 {
         crate::read_classic(bytes, limits, Some(&mut metadata), None)?

@@ -1,15 +1,37 @@
-# rconcretedwg 0.5.0
+# rconcretedwg 0.5.1
 
-Для CPython 3.10+ под Windows x64 скачайте [wheel](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.5.0/rconcretedwg-0.5.0-cp310-abi3-win_amd64.whl) и [файл SHA-256](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.5.0/rconcretedwg-0.5.0-cp310-abi3-win_amd64.whl.sha256) из [релиза v0.5.0](https://github.com/NikitaTsybin/rconcrete-dwg/releases/tag/v0.5.0). Для проверки и установки выполните в папке загрузки команды PowerShell.
+Для сборки из исходников выполните `python -m pip install ./python` из корня репозитория. Готовый локальный wheel для Windows x64 подходит для CPython 3.10+. Проверьте сумму перед установкой в каталоге с wheel и файлом SHA-256.
 
 ```powershell
-$wheel = "rconcretedwg-0.5.0-cp310-abi3-win_amd64.whl"
+$wheel = "rconcretedwg-0.5.1-cp310-abi3-win_amd64.whl"
 $expected = ((Get-Content -LiteralPath "$wheel.sha256" -Raw) -split '\s+')[0]
 if ((Get-FileHash -LiteralPath $wheel -Algorithm SHA256).Hash -ne $expected) { throw "SHA-256 не совпадает" }
 python -m pip install "./$wheel"
 ```
 
-Для замены более ранней тестовой сборки с тем же номером добавьте `--force-reinstall`. В описании внутри wheel сохранена пометка о сборке для аудита. В релиз включён именно проверенный файл. Для сборки из исходников выполните `python -m pip install ./python` из корня репозитория.
+## Импорт исходного DXF
+
+```python
+from pathlib import Path
+import rconcretedwg as cad
+
+drawing = cad.read_bytes(Path("input.dxf").read_bytes(),
+                         fallback_encoding="windows-1251", metadata=True)
+print(drawing.code_page, drawing.encoding_source, drawing.used_fallback)
+for issue in drawing.diagnostics:
+    print(issue["kind"], issue["block_name"], issue["handle"], issue["reason"])
+values = {a["handle"]: a for a in drawing.attributes}
+for p in drawing.modelspace():
+    a = values.get(p["source_handle"])
+    if a:
+        print(p["insert_path"], a["tag"], a["text"], p["transform"])
+```
+
+`read` и `read_bytes` принимают одинаковые именованные параметры. Для DXF без заголовка сначала проверяется UTF-8. Резерв по умолчанию — Windows-1252. Параметр `encoding` принудительно задаёт кодировку, включая файлы с декларацией. Доступны `utf-8`, `windows-1251` и `windows-1252`. Включите `strict_vertex_count=True`, чтобы отклонять LWPOLYLINE без группы 90.
+
+`attributes` содержит однострочные ATTRIB и ATTDEF, включая невидимые. Для ATTRIB поле `owner_handle` указывает на INSERT. Для отображения используйте только экземпляры из `modelspace()` и их матрицы. Повторно применять матрицу INSERT к ATTRIB нельзя. Многострочные атрибуты пропускаются с диагностикой. Автоматическая запись атрибутов не поддержана.
+
+В `diagnostics` уровень `Warning` означает восстановление, `DataLoss` — пропуск сущности, свойства или объекта. Учитывайте также `skipped_features` и результаты `preflight` перед записью. Эти новые поля отчёта предназначены для текстового DXF. Для DWG списки `diagnostics` и `attributes` пусты, а `encoding_source` равен `None`. Для подробного чтения аннотаций DWG используйте `inspect_annotations`.
 
 ## Геометрия и метаданные
 

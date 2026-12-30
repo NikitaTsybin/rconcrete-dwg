@@ -175,7 +175,19 @@ impl Drawing {
     /// Retains an affine transform so nonuniform/mirrored circles are not replaced
     /// by incorrect circular arcs. Units remain original drawing units.
     pub fn modelspace_instances(&self, limits: &Limits) -> Result<Vec<PlacedPrimitive>> {
-        self.place_with_attributes(limits, &BTreeMap::new())
+        // DXF keeps displayable ATTRIB text under its INSERT, outside the
+        // definition. The existing array/parent placement path handles it once.
+        let mut attached: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+        if self.inserts.iter().any(|i| i.attributes.is_some()) {
+            for (index, text) in self.texts.iter().enumerate() {
+                if let EntitySpace::OwnedBy(owner) = text.info.space {
+                    if !self.blocks.contains_key(&owner) {
+                        attached.entry(owner).or_default().push(index);
+                    }
+                }
+            }
+        }
+        self.place_with_attributes(limits, &attached)
     }
     pub(crate) fn place_with_attributes(
         &self,

@@ -1,4 +1,4 @@
-# rconcrete-dwg 0.5.0
+# rconcrete-dwg 0.5.1
 
 Самостоятельная библиотека Rust для чтения DWG и текстового DXF и создания чертежей R2000. Доступны [Python](python/README.md) и сборка для WebAssembly.
 
@@ -37,6 +37,39 @@ if issues.is_empty() {
     assert!(copy.handles.contains_key(&u64::from(out.handles[&point])));
 }
 ```
+
+### Исходные байты DXF и отчёт об импорте
+
+При необходимости выбрать резервную кодировку или найти пропуски в конкретном блоке используйте `read_with_options`. Вариант `read_document_with_options` дополнительно читает метаданные. Обе функции принимают исходные байты DWG и текстового DXF. В `ReadReport` поле `drawing` содержит обычный чертёж, поле `dxf` заполнено только для DXF.
+
+```rust
+use rconcrete_dwg::{cad::{self, DxfEncoding, ReadOptions}, Limits};
+
+fn import(bytes: &[u8]) -> rconcrete_dwg::Result<cad::ReadReport> {
+    let options = ReadOptions {
+        fallback_encoding: DxfEncoding::Windows1251,
+        ..Default::default()
+    };
+    let report = cad::read_with_options(bytes, &Limits::default(), &options)?;
+    if let Some(dx) = &report.dxf {
+        println!("{} {:?} fallback={}", dx.code_page, dx.encoding_source, dx.used_fallback());
+        for issue in &dx.diagnostics {
+            println!("{:?} {:?} {:?} {}", issue.kind, issue.block_name, issue.handle, issue.reason);
+        }
+    }
+    Ok(report)
+}
+```
+
+**Кодировка.** В порядке приоритета учитываются принудительная `encoding: Some(DxfEncoding::...)`, BOM UTF-8, версия AC1021 и новее (UTF-8), затем явная `$DWGCODEPAGE`. Без деклараций проверяется весь поток UTF-8, включая ASCII. Если проверка не прошла или указана только старая версия, применяется `fallback_encoding`. По умолчанию это Windows-1252. Доступны `Utf8`, `Windows1251` и `Windows1252`. Внутренние номера страниц соответственно 65001, 29 и 30. Источник выбора показывает `encoding_source`. Если байты одновременно допустимы в нескольких кодировках и источник известен, задайте `encoding` явно. Повреждённый объявленный UTF-8 вызывает ошибку.
+
+**Полилинии.** По умолчанию число вершин LWPOLYLINE при отсутствии группы 90 восстанавливается по группам 10 с обязательной проверкой пар 10/20 и лимита вершин. Для отказа при отсутствии группы задайте `strict_vertex_count: true`. Ошибочный явный счётчик отклоняется в обоих режимах.
+
+**Атрибуты.** В `dxf.attributes.values` находятся однострочные [ATTRIB](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/GUID-7DD8B495-C3F8-48CD-A766-14F9D7D0DD9B.htm), в `definitions` — ATTDEF, включая скрытые и переменные шаблоны. `attributes::associate(&report.drawing, &dx.attributes, &limits)` связывает handle INSERT с индексами значений. Невидимость учитывает флаг 1 группы 70, группу 60 и отрицательный цвет. Длина поля хранится отдельно от вертикального выравнивания (73 и 74).
+
+Для отображения используйте `drawing.modelspace_instances(&limits)`. Видимые значения и константы доступны как `PrimitiveRef::Text(i)` в `drawing.texts[i]`. Действуют видимость слоя, видимость вставки и наследование цвета. К точкам текста применяйте только матрицу экземпляра. У ATTRIB координаты уже заданы в системе родителя вставки. Учитываются внешние вставки и сдвиг ячейки массива. Константный ATTDEF находится в системе блока. Переменный шаблон внутри блока сам по себе не выводится. Многострочные атрибуты со встроенным MTEXT пропускаются с диагностикой. Запись атрибутов не реализована.
+
+**Диагностика.** Уровень `Warning` обозначает восстановление счётчика или завершения последовательности атрибутов. Эти события не увеличивают `skipped_features`. Уровень `DataLoss` отмечает пропуск сущности (`SkippedEntity`), свойства (`SkippedProperty`) или записи OBJECTS (`SkippedObject`, в режиме метаданных). Для каждого известного пропуска доступны тип, исходный handle при наличии, владелец, имя блока, пространство, слой и причина. Внутри определения `OwnedBy` указывает на блок, идентификатор может быть локальным. Учитывайте также вложенные определения при оценке конкретной вставки. Отсутствие пропусков в отчёте не гарантирует перенос произвольного файла. Перед записью используйте `preflight`.
 
 ### Идентификаторы и данные
 
@@ -128,7 +161,7 @@ let drawing = cad::read(&dxf, &Limits::default()).map_err(|e| e.to_string())?;
 | Операция | Объём поддержки |
 |---|---|
 | Чтение DWG | `cad::read` для геометрии, `cad::read_document` для геометрии и пользовательских данных. Доступно также чтение через `read_drawing`. |
-| Чтение текстового DXF | POINT, 3DFACE, SOLID, HATCH, LINE, CIRCLE, ARC, ELLIPSE, LWPOLYLINE, обычные POLYLINE 2D и 3D с VERTEX, TEXT, MTEXT, LAYER, BLOCK и INSERT с массивами. Единицы хранятся без пересчёта. |
+| Чтение текстового DXF | POINT, 3DFACE, SOLID, HATCH, LINE, CIRCLE, ARC, ELLIPSE, LWPOLYLINE, обычные POLYLINE 2D и 3D с VERTEX, TEXT, MTEXT, однострочные ATTRIB и ATTDEF, LAYER, BLOCK и INSERT с массивами. Единицы хранятся без пересчёта. |
 | Создание нового DWG или текстового DXF | R2000, миллиметры, слои и цвета ACI. POINT, BLOCK, INSERT, LINE в 3D, ARC и CIRCLE параллельно XY, LWPOLYLINE с дугами и отметкой, MTEXT, DIMENSION, именованные таблицы STYLE и DIMSTYLE, HATCH. Углы API в радианах. |
 
 При записи в оба формата действует ограничение Windows-1251. Для абзацев
@@ -609,14 +642,14 @@ ACAD и расширения сторонних приложений не инт
 
 ## Подключение в Rust
 
-Для подключения версии 0.5.0 по тегу GitHub добавьте зависимость в `Cargo.toml`.
+Для подключения предыдущего выпуска 0.5.0 по тегу GitHub добавьте зависимость в `Cargo.toml`.
 
 ```toml
 [dependencies]
 rconcrete-dwg = { git = "https://github.com/NikitaTsybin/rconcrete-dwg.git", tag = "v0.5.0" }
 ```
 
-Для сборки с локальной копией укажите путь к библиотеке в `Cargo.toml`.
+Для сборки 0.5.1 с локальной копией укажите путь к библиотеке в `Cargo.toml`.
 
 ```toml
 [dependencies]

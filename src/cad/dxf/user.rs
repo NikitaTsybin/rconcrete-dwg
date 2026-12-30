@@ -44,7 +44,7 @@ fn tags(mut fields: &[(u16, &str)], x: bool) -> Result<Vec<Tag>> {
     validate(&tags, x)?;
     Ok(tags)
 }
-fn owner(r: &Rec<'_>) -> Result<u64> {
+pub(super) fn owner(r: &Rec<'_>) -> Result<u64> {
     let mut in_group = false;
     for &(c, s) in &r.tags {
         if c == 102 {

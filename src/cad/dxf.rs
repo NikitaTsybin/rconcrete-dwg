@@ -1,6 +1,10 @@
 //! Text DXF group pairs, model and block geometry. See Autodesk DXF reference.
 //! Unknown entities are counted by name, never guessed from similar fields.
+use super::{
+    Diagnostic, DiagnosticKind, DxfReport, EncodingSource, ReadOptions, ReadReport, Severity,
+};
 use crate::*;
+use std::sync::Arc as Shared;
 mod hatch;
 mod user;
 use std::borrow::Cow;
@@ -11,14 +15,18 @@ fn bad(s: &'static str) -> Error {
 fn limit(s: &'static str) -> Error {
     Error::new(ErrorKind::LimitExceeded, 0, s)
 }
-fn decode(bytes: &[u8]) -> Result<(Cow<'_, str>, Version, u16)> {
+fn decode<'a>(
+    bytes: &'a [u8],
+    options: &ReadOptions,
+) -> Result<(Cow<'a, str>, Version, u16, EncodingSource)> {
     let b = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     if b.contains(&0) {
         return Err(bad("NUL in text DXF"));
     }
     let mut lines = b.split(|&c| c == b'\n');
     let mut version = Version::R2000;
-    let mut page = 30;
+    let mut page = None;
+    let mut declared_version = false;
     let mut key = &b""[..];
     let mut header = false;
     let mut section = false;
@@ -32,25 +40,40 @@ fn decode(bytes: &[u8]) -> Result<(Cow<'_, str>, Version, u16)> {
                 section = false;
             }
             b"9" if header => key = v,
-            b"1" if key == b"$ACADVER" => version = crate::detect_version(v)?,
+            b"1" if key == b"$ACADVER" => {
+                version = crate::detect_version(v)?;
+                declared_version = true;
+            }
             b"3" if key == b"$DWGCODEPAGE" => {
-                page = match v {
+                page = Some(match v.to_ascii_uppercase().as_slice() {
                     b"ANSI_1251" => 29,
                     b"ANSI_1252" => 30,
                     b"UTF-8" | b"UTF8" => 65001,
                     _ => 0,
-                }
+                });
             }
             _ => {}
         }
     }
-    if matches!(
+    let (page, source) = if let Some(forced) = options.encoding {
+        (forced.code_page(), EncodingSource::Forced)
+    } else if b.len() != bytes.len() {
+        (65001, EncodingSource::Bom)
+    } else if matches!(
         version,
         Version::R2007 | Version::R2010 | Version::R2013 | Version::R2018
-    ) || b.len() != bytes.len()
-    {
-        page = 65001
-    }
+    ) {
+        (65001, EncodingSource::Version)
+    } else if let Some(page) = page {
+        (page, EncodingSource::Header)
+    } else if !declared_version && std::str::from_utf8(b).is_ok() {
+        (65001, EncodingSource::ValidUtf8)
+    } else {
+        (
+            options.fallback_encoding.code_page(),
+            EncodingSource::Fallback,
+        )
+    };
     let s = if page == 65001 || b.is_ascii() {
         Cow::Borrowed(
             std::str::from_utf8(b)
@@ -65,7 +88,7 @@ fn decode(bytes: &[u8]) -> Result<(Cow<'_, str>, Version, u16)> {
             .to_utf8()?,
         )
     };
-    Ok((s, version, page))
+    Ok((s, version, page, source))
 }
 fn number(s: &str) -> Result<f64> {
     s.trim()
@@ -176,6 +199,10 @@ struct Import<'a> {
     dimstyles: BTreeSet<String>,
     blocks: BTreeMap<String, u64>,
     current: Option<u64>,
+    block_name: Option<Shared<str>>,
+    active_insert: Option<usize>,
+    strict_vertex_count: bool,
+    report: DxfReport,
     polyline: Option<LegacyPolyline>,
     hatch_used: usize,
     vertices: usize,
@@ -196,14 +223,53 @@ impl Import<'_> {
         }
         Ok(h)
     }
-    fn appearance(&mut self, r: &Rec, layer: bool) -> Result<()> {
+    fn diagnose(
+        &mut self,
+        r: &Rec,
+        space: Option<EntitySpace>,
+        kind: DiagnosticKind,
+        reason: String,
+    ) {
+        let severity = if matches!(
+            kind,
+            DiagnosticKind::RecoveredVertexCount | DiagnosticKind::RecoveredSeqend
+        ) {
+            Severity::Warning
+        } else {
+            *self.d.skipped_features.entry(reason.clone()).or_default() += 1;
+            Severity::DataLoss
+        };
+        let layer = if r.kind == "LAYER" {
+            r.get(2)
+        } else if space.is_some() {
+            Some(r.get(8).unwrap_or("0"))
+        } else {
+            None
+        };
+        let block_name = self.block_name.clone();
+        let owner_handle = user::owner(r).ok().filter(|h| *h != 0).or(self.current);
+        self.report.diagnostics.push(Diagnostic {
+            kind,
+            severity,
+            entity_type: r.kind.into(),
+            handle: r.get(5).and_then(|v| handle(v).ok()),
+            owner_handle,
+            block_name,
+            space,
+            layer: layer.map(str::to_owned),
+            reason,
+        });
+    }
+    fn appearance(&mut self, r: &Rec, space: Option<EntitySpace>) -> Result<()> {
+        let layer = space.is_none();
         let expected = if layer { "Continuous" } else { "ByLayer" };
         let mut skip = |code: u16| {
-            *self
-                .d
-                .skipped_features
-                .entry(format!("DXF {} group {code}", r.kind))
-                .or_default() += 1;
+            self.diagnose(
+                r,
+                space,
+                DiagnosticKind::SkippedProperty,
+                format!("DXF {} group {code}", r.kind),
+            );
         };
         if r.get(6)
             .is_some_and(|s| !s.trim().eq_ignore_ascii_case(expected))
@@ -247,7 +313,7 @@ impl Import<'_> {
         let mut c = 7i16;
         let mut rgb = None;
         if let Some(r) = r {
-            self.appearance(r, true)?;
+            self.appearance(r, None)?;
             let f = r.int::<u16>(70, 0)?;
             flags = (f & 1) | ((f & 2) << 1) | ((f & 4) << 1);
             if r.int(290, 1u16)? != 0 {
@@ -365,8 +431,10 @@ impl Import<'_> {
                     },
                 );
                 self.current = Some(h);
+                self.block_name = Some(Shared::from(name));
             }
             ("BLOCKS", "ENDBLK") => {
+                self.block_name = None;
                 let h = self.current.take().ok_or(bad("unmatched DXF ENDBLK"))?;
                 let id = self.id(Some(r))?;
                 self.d
@@ -387,6 +455,81 @@ impl Import<'_> {
         }
         Ok(())
     }
+    fn finish_attributes(&mut self, index: usize, mut end: EntityInfo) {
+        let insert = &mut self.d.inserts[index];
+        end.space = EntitySpace::OwnedBy(insert.info.handle);
+        if let Some(AttributeReferences::Owned { seqend, .. }) = &mut insert.attributes {
+            *seqend = end.handle;
+        }
+        self.d.seqends.insert(end.handle, end);
+        self.active_insert = None;
+    }
+
+    fn attribute(&mut self, r: &Rec, text: Text) -> Result<()> {
+        let tag = r.req(2)?;
+        let prompt = if r.kind == "ATTDEF" {
+            r.get(3).unwrap_or("")
+        } else {
+            ""
+        };
+        let extra = tag.len() + prompt.len();
+        if extra > self.limits.max_text_bytes - self.text {
+            return Err(limit("DXF attribute text"));
+        }
+        self.text += extra;
+        // The first 280 before the tag is a version, the one after it is a lock.
+        let mut version = None;
+        let mut lock_position = None;
+        let mut after_tag = false;
+        for &(c, v) in &r.tags {
+            match c {
+                2 => after_tag = true,
+                280 if after_tag => lock_position = Some(integer::<u8>(v)? != 0),
+                280 => version = Some(integer(v)?),
+                _ => {}
+            }
+        }
+        let attribute = attributes::Attribute {
+            text,
+            tag: CadText::from_unicode(tag.into()),
+            field_length: r.int(73, 0)?,
+            flags: r.int(70, 0)?,
+            version,
+            lock_position,
+            attribute_type: None,
+        };
+        let definition = r.kind == "ATTDEF";
+        let template = definition && self.current.is_some() && !attribute.constant();
+        if !template && !attribute.invisible() {
+            self.d.texts.push(attribute.text.clone());
+        }
+        if definition {
+            if let Some(h) = self.current {
+                self.d
+                    .blocks
+                    .get_mut(&h)
+                    .ok_or(bad("missing ATTDEF block"))?
+                    .has_attributes = true;
+            } else if attribute.invisible() {
+                // Keep a non-rendering primitive so export cannot discard it unnoticed.
+                let mut hidden = attribute.text.clone();
+                hidden.info.invisible = true;
+                self.d.texts.push(hidden);
+            }
+            self.report
+                .attributes
+                .definitions
+                .push(attributes::Definition {
+                    attribute,
+                    version: None,
+                    prompt: CadText::from_unicode(prompt.into()),
+                });
+        } else {
+            self.report.attributes.values.push(attribute);
+        }
+        Ok(())
+    }
+
     fn entity(&mut self, space: EntitySpace, r: &Rec) -> Result<()> {
         let h = self.id(Some(r))?;
         let layer_handle = self.layer(r.get(8).unwrap_or("0"), None)?;
@@ -394,15 +537,16 @@ impl Import<'_> {
         let (color_index, hidden) = entity_color(r.get(62), 256)?;
         let weight = r.int(370, -1i16)?;
         let lineweight = crate::strokes::from_dxf_weight(weight).unwrap_or_else(|| {
-            *self
-                .d
-                .skipped_features
-                .entry(format!("DXF entity 370 (invalid weight {weight})"))
-                .or_default() += 1;
+            self.diagnose(
+                r,
+                Some(space),
+                DiagnosticKind::SkippedProperty,
+                format!("DXF entity 370 (invalid weight {weight})"),
+            );
             29
         });
-        self.appearance(r, false)?;
-        let info = EntityInfo {
+        self.appearance(r, Some(space))?;
+        let mut info = EntityInfo {
             handle: h,
             space,
             layer_handle,
@@ -418,6 +562,51 @@ impl Import<'_> {
             previous_entity: None,
             next_entity: None,
         };
+        if r.kind == "ATTRIB" || (r.kind == "SEQEND" && self.active_insert.is_some()) {
+            let Some(index) = self.active_insert else {
+                self.diagnose(
+                    r,
+                    Some(space),
+                    DiagnosticKind::SkippedEntity,
+                    "DXF orphan ATTRIB".into(),
+                );
+                return Ok(());
+            };
+            let insert = &mut self.d.inserts[index];
+            let owner = user::owner(r)?;
+            if owner != 0 && owner != insert.info.handle {
+                return Err(bad("DXF attribute sequence owner differs from INSERT"));
+            }
+            let refs = insert
+                .attributes
+                .get_or_insert_with(|| AttributeReferences::Owned {
+                    handles: vec![],
+                    seqend: 0,
+                });
+            if r.kind == "SEQEND" {
+                self.finish_attributes(index, info);
+                return Ok(());
+            }
+            if let AttributeReferences::Owned { handles, .. } = refs {
+                handles.push(h)
+            }
+            info.space = EntitySpace::OwnedBy(insert.info.handle);
+        }
+        if matches!(r.kind, "ATTDEF" | "ATTRIB")
+            && r.tags.iter().any(|&(c, v)| {
+                (c == 101 && v.trim().eq_ignore_ascii_case("Embedded Object"))
+                    || (c == 100 && v.trim().eq_ignore_ascii_case("AcDbMText"))
+            })
+        {
+            self.report.attributes.unsupported.insert(h);
+            self.diagnose(
+                r,
+                Some(space),
+                DiagnosticKind::SkippedEntity,
+                format!("DXF multiline {}", r.kind),
+            );
+            return Ok(());
+        }
         let thickness = r.num(39, 0.)?;
         let style_handle = self
             .styles
@@ -466,13 +655,12 @@ impl Import<'_> {
                         self.hatch_used += n;
                         self.d.hatches.push(h);
                     }
-                    Err(e) if e.kind == ErrorKind::UnsupportedFeature => {
-                        *self
-                            .d
-                            .skipped_features
-                            .entry(format!("DXF HATCH: {}", e.context))
-                            .or_default() += 1
-                    }
+                    Err(e) if e.kind == ErrorKind::UnsupportedFeature => self.diagnose(
+                        r,
+                        Some(space),
+                        DiagnosticKind::SkippedEntity,
+                        format!("DXF HATCH: {}", e.context),
+                    ),
                     Err(e) => return Err(e),
                 }
             }
@@ -599,7 +787,22 @@ impl Import<'_> {
                 self.d.legacy_polylines.push(p);
             }
             "LWPOLYLINE" => {
-                let count = r.int::<usize>(90, 0)?;
+                let count = match r.get(90) {
+                    Some(raw) => integer::<usize>(raw)?,
+                    None if self.strict_vertex_count => {
+                        return Err(bad("missing DXF LWPOLYLINE group 90"))
+                    }
+                    None => {
+                        let actual = r.tags.iter().filter(|t| t.0 == 10).count();
+                        self.diagnose(
+                            r,
+                            Some(space),
+                            DiagnosticKind::RecoveredVertexCount,
+                            format!("DXF LWPOLYLINE missing group 90, recovered {actual} vertices"),
+                        );
+                        actual
+                    }
+                };
                 if count < 2 {
                     return Err(bad("DXF vertices"));
                 }
@@ -652,7 +855,7 @@ impl Import<'_> {
                     vertices,
                 });
             }
-            "TEXT" | "MTEXT" => {
+            "TEXT" | "MTEXT" | "ATTRIB" | "ATTDEF" => {
                 let mut value = String::new();
                 if r.kind == "MTEXT" {
                     for &(_, s) in r.tags.iter().filter(|t| t.0 == 3) {
@@ -696,11 +899,12 @@ impl Import<'_> {
                     }
                     let flags = r.get(90).map(integer).transpose()?;
                     if flags.unwrap_or(0) != 0 {
-                        *self
-                            .d
-                            .skipped_features
-                            .entry("DXF MTEXT background".into())
-                            .or_default() += 1;
+                        self.diagnose(
+                            r,
+                            Some(space),
+                            DiagnosticKind::SkippedProperty,
+                            "DXF MTEXT background".into(),
+                        );
                     }
                     self.d.mtexts.push(MText {
                         info,
@@ -725,7 +929,7 @@ impl Import<'_> {
                     });
                 } else {
                     let [x, y, z] = insertion;
-                    self.d.texts.push(Text {
+                    let plain = Text {
                         info,
                         data_flags: 0,
                         elevation: z,
@@ -740,9 +944,14 @@ impl Import<'_> {
                         text,
                         generation: r.int(71, 0)?,
                         horizontal: r.int(72, 0)?,
-                        vertical: r.int(73, 0)?,
+                        vertical: r.int(if r.kind == "TEXT" { 73 } else { 74 }, 0)?,
                         style_handle,
-                    });
+                    };
+                    if r.kind == "TEXT" {
+                        self.d.texts.push(plain)
+                    } else {
+                        self.attribute(r, plain)?;
+                    }
                 }
             }
             "INSERT" => {
@@ -751,6 +960,7 @@ impl Import<'_> {
                 if rows == 0 || columns == 0 || rows > self.limits.max_instances / columns {
                     return Err(limit("DXF INSERT array"));
                 }
+                self.active_insert = Some(self.d.inserts.len());
                 self.pending
                     .push((self.d.inserts.len(), name_key(r.req(2)?)));
                 self.d.inserts.push(Insert {
@@ -768,18 +978,24 @@ impl Import<'_> {
                 });
             }
             _ => {
-                *self
-                    .d
-                    .skipped_features
-                    .entry(format!("DXF {}", r.kind))
-                    .or_default() += 1;
+                self.diagnose(
+                    r,
+                    Some(space),
+                    DiagnosticKind::SkippedEntity,
+                    format!("DXF {}", r.kind),
+                );
             }
         }
         Ok(())
     }
 }
-pub(super) fn read(bytes: &[u8], limits: &Limits, metadata: bool) -> Result<Drawing> {
-    let (text, version, code_page) = decode(bytes)?;
+pub(super) fn read(
+    bytes: &[u8],
+    limits: &Limits,
+    metadata: bool,
+    options: &ReadOptions,
+) -> Result<ReadReport> {
+    let (text, version, code_page, encoding_source) = decode(bytes, options)?;
     let d = Drawing {
         metadata: metadata.then(metadata::Metadata::default),
         points: vec![],
@@ -827,6 +1043,15 @@ pub(super) fn read(bytes: &[u8], limits: &Limits, metadata: bool) -> Result<Draw
         dimstyles: BTreeSet::new(),
         blocks: BTreeMap::new(),
         current: None,
+        block_name: None,
+        active_insert: None,
+        strict_vertex_count: options.strict_vertex_count,
+        report: DxfReport {
+            code_page,
+            encoding_source,
+            diagnostics: vec![],
+            attributes: attributes::Attributes::default(),
+        },
         polyline: None,
         hatch_used: 0,
         vertices: 0,
@@ -915,9 +1140,12 @@ pub(super) fn read(bytes: &[u8], limits: &Limits, metadata: bool) -> Result<Draw
                             "DICTIONARY" | "XRECORD" | "ACDBDICTIONARYWDFLT" | "ACDBPLACEHOLDER"
                         )
                     {
-                        *p.d.skipped_features
-                            .entry(format!("DXF OBJECTS {}", rec.kind))
-                            .or_default() += 1;
+                        p.diagnose(
+                            &rec,
+                            None,
+                            DiagnosticKind::SkippedObject,
+                            format!("DXF OBJECTS {}", rec.kind),
+                        );
                     }
                 }
                 if let Some(m) = p.d.metadata.as_mut() {
@@ -930,6 +1158,31 @@ pub(super) fn read(bytes: &[u8], limits: &Limits, metadata: bool) -> Result<Draw
                     }
                 }
                 p.record(&section, &rec)?;
+                // Only a contiguous sequence may belong to this INSERT. Some
+                // simplified writers omit both flag 66 and the final SEQEND.
+                if let Some(index) = p.active_insert {
+                    if !matches!(pair.map(|(_, v)| v.trim()), Some("ATTRIB" | "SEQEND")) {
+                        if rec.kind == "ATTRIB" {
+                            let mut end = p.d.inserts[index].info.clone();
+                            end.handle = p.id(None)?;
+                            p.finish_attributes(index, end);
+                            p.diagnose(
+                                &rec,
+                                Some(p.d.inserts[index].info.space),
+                                DiagnosticKind::RecoveredSeqend,
+                                "DXF missing SEQEND after ATTRIB".into(),
+                            );
+                        } else if rec.int(66, 0u16)? != 0 {
+                            p.diagnose(
+                                &rec,
+                                Some(p.d.inserts[index].info.space),
+                                DiagnosticKind::SkippedProperty,
+                                "DXF INSERT missing attribute sequence".into(),
+                            );
+                        }
+                        p.active_insert = None;
+                    }
+                }
             }
         }
         let kind = pair.ok_or(bad("missing DXF EOF"))?.1.trim();
@@ -961,5 +1214,8 @@ pub(super) fn read(bytes: &[u8], limits: &Limits, metadata: bool) -> Result<Draw
     if let Some(m) = p.d.metadata.as_mut() {
         m.validate_graph(limits)?;
     }
-    Ok(p.d)
+    Ok(ReadReport {
+        drawing: p.d,
+        dxf: Some(p.report),
+    })
 }
