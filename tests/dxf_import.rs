@@ -251,3 +251,25 @@ fn diagnostics_localize_geometry_and_properties() {
     assert!(ds[1..].iter().all(|d| d.block_name.is_none()));
     assert!(ds.iter().all(|d| d.severity == Severity::DataLoss));
 }
+
+#[test]
+fn r12_text_only_with_version_specific_errors() {
+    use rconcrete_dwg::{detect_version, Version};
+    let raw = "0|SECTION|2|HEADER|9|$ACADVER|1|AC1009|0|ENDSEC|".replace('|', "\n")
+        + &file("0|LINE|10|0|20|0|11|1|21|1|");
+    let lim = Limits::default();
+    for read in [cad::read_with_options, cad::read_document_with_options] {
+        let r = read(raw.as_bytes(), &lim, &options()).unwrap();
+        assert_eq!(r.drawing.version, Version::R12);
+        assert_eq!(r.drawing.code_page, 29);
+        assert!(r.dxf.unwrap().used_fallback());
+        assert_eq!(r.drawing.lines[0].end, [1., 1., 0.]);
+        assert_eq!(r.drawing.modelspace_instances(&lim).unwrap().len(), 1);
+    }
+    assert!(detect_version(b"AC1009").is_err());
+    for ver in ["AC9999", "AC1009bad", "??"] {
+        let err = cad::read(raw.replace("AC1009", ver).as_bytes(), &lim).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::UnsupportedVersion);
+        assert!(err.context.contains("DXF"));
+    }
+}

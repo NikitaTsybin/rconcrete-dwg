@@ -11,6 +11,8 @@ pub enum Version {
     R2010,
     R2013,
     R2018,
+    /// Text DXF AC1009 (R11/R12). No binary DWG support.
+    R12,
 }
 
 pub fn detect_version(bytes: &[u8]) -> Result<Version> {

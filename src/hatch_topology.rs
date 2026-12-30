@@ -234,20 +234,89 @@ fn signed_sweep(start: f64, end: f64, ccw: bool) -> Result<f64> {
     };
     Ok(if ccw { sweep } else { -sweep })
 }
+/// Projection with a path index for each output ring. A pinched boundary
+/// contributes two rings but remains a single unmodified path in the file.
+#[derive(Clone, Debug)]
+pub struct ProjectedRings {
+    pub rings: Vec<Vec<Point>>,
+    pub source_paths: Vec<usize>,
+}
+
+/// An isolated vertex shared by two rings. Use source_paths to tell a
+/// split path from a point contact between independent paths.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VertexContact {
+    pub rings: [usize; 2],
+    pub point: Point,
+}
+
+fn point_key(p: Point) -> [u64; 2] {
+    p.map(|x| if x == 0. { 0 } else { x.to_bits() })
+}
+
+impl ProjectedRings {
+    fn push(&mut self, source: usize, mut ring: Vec<Point>) -> Result<()> {
+        // Only an exact, single shared vertex can be separated without
+        // moving endpoints. Never snap narrow gaps or invent cut edges.
+        let mut seen = std::collections::BTreeMap::new();
+        let mut pinch = None;
+        for (i, &p) in ring.iter().enumerate() {
+            if let Some(first) = seen.insert(point_key(p), i) {
+                if pinch.replace((first, i)).is_some() {
+                    return Err(error(
+                        ErrorKind::UnsupportedFeature,
+                        "multiple repeated HATCH vertices",
+                    ));
+                }
+            }
+        }
+        if let Some((a, b)) = pinch {
+            let part: Vec<_> = ring.drain(a..b).collect();
+            if part.len() < 3 || ring.len() < 3 || area(&part) * area(&ring) <= 0. {
+                return Err(error(
+                    ErrorKind::UnsupportedFeature,
+                    "ambiguous pinched HATCH path",
+                ));
+            }
+            self.rings.push(part);
+            self.source_paths.push(source);
+        }
+        self.rings.push(ring);
+        self.source_paths.push(source);
+        Ok(())
+    }
+}
+
 impl Hatch {
-    /// Closed WCS/INSERT-projected XY rings in millimeters, one per raw path.
-    /// Fails atomically; callers must never fill a subset after one loop fails.
+    /// Closed WCS/INSERT-projected XY rings in millimeters. Validate the
+    /// whole result with classify before filling. A path may split at a pinch.
     pub fn boundary_rings(
         &self,
         transform: Affine3,
         unit_mm: f64,
         limits: &BoundaryLimits,
     ) -> Result<Vec<Vec<Point>>> {
+        Ok(self
+            .boundary_rings_with_sources(transform, unit_mm, limits)?
+            .rings)
+    }
+    pub fn boundary_rings_with_sources(
+        &self,
+        transform: Affine3,
+        unit_mm: f64,
+        limits: &BoundaryLimits,
+    ) -> Result<ProjectedRings> {
         self.project_rings(transform, unit_mm, limits, false)
     }
-    /// Closed raw OCS XY rings for pattern clipping before INSERT/units.
+    /// Closed OCS XY rings for pattern clipping before INSERT/units.
     /// The two tolerance fields in BoundaryLimits are source drawing units here.
     pub fn boundary_rings_ocs(&self, limits: &BoundaryLimits) -> Result<Vec<Vec<Point>>> {
+        Ok(self.boundary_rings_ocs_with_sources(limits)?.rings)
+    }
+    pub fn boundary_rings_ocs_with_sources(
+        &self,
+        limits: &BoundaryLimits,
+    ) -> Result<ProjectedRings> {
         self.project_rings(Affine3::IDENTITY, 1., limits, true)
     }
     fn project_rings(
@@ -256,7 +325,7 @@ impl Hatch {
         unit_mm: f64,
         limits: &BoundaryLimits,
         ocs_only: bool,
-    ) -> Result<Vec<Vec<Point>>> {
+    ) -> Result<ProjectedRings> {
         if !unit_mm.is_finite()
             || unit_mm <= 0.
             || !limits.tolerance_mm.is_finite()
@@ -281,11 +350,15 @@ impl Hatch {
             limits,
             used: 0,
         };
-        let mut rings = Vec::new();
-        rings
+        let mut projected = ProjectedRings {
+            rings: Vec::new(),
+            source_paths: Vec::new(),
+        };
+        projected
+            .rings
             .try_reserve_exact(self.paths.len())
             .map_err(|_| error(ErrorKind::LimitExceeded, "HATCH ring allocation"))?;
-        for path in &self.paths {
+        for (source, path) in self.paths.iter().enumerate() {
             let mut ring = Vec::new();
             match &path.geometry {
                 BoundaryGeometry::Edges(edges) => {
@@ -334,9 +407,9 @@ impl Hatch {
                     "HATCH ring has fewer than three points",
                 ));
             }
-            rings.push(ring);
+            projected.push(source, ring)?;
         }
-        Ok(rings)
+        Ok(projected)
     }
 }
 
@@ -437,10 +510,32 @@ fn inside(p: Point, ring: &[Point], e: f64, work: &mut Work) -> Result<bool> {
     }
     Ok(yes)
 }
-/// Style0: odd parity with islands;1: outermost without islands;2: ignore holes.
-/// Intersecting/touching/self-intersecting loops are explicit unsupported, never
-/// independent filled polygons that accidentally cover holes.
+// A crossing, T-junction or a shared interval is not a vertex contact.
+fn shared_endpoint(a: Point, b: Point, c: Point, d: Point, e: f64) -> Result<Point> {
+    for (p, x) in [(a, b), (b, a)] {
+        for (q, y) in [(c, d), (d, c)] {
+            if p == q && !on_segment(x, p, y, e) && !on_segment(y, p, x, e) {
+                return Ok(p);
+            }
+        }
+    }
+    Err(error(
+        ErrorKind::UnsupportedFeature,
+        "crossing or overlapping HATCH boundaries",
+    ))
+}
+
+/// Style 0: odd parity with islands, 1: outermost, 2: ignore holes.
+/// A single shared vertex per pair is allowed. Crossings remain errors.
 pub fn classify(rings: &[Vec<Point>], style: u16, limits: &TopologyLimits) -> Result<Topology> {
+    Ok(classify_with_contacts(rings, style, limits)?.0)
+}
+
+pub fn classify_with_contacts(
+    rings: &[Vec<Point>],
+    style: u16,
+    limits: &TopologyLimits,
+) -> Result<(Topology, Vec<VertexContact>)> {
     if style > 2 || !limits.tolerance_mm.is_finite() || limits.tolerance_mm <= 0. {
         return Err(error(
             ErrorKind::InvalidEncoding,
@@ -496,46 +591,58 @@ pub fn classify(rings: &[Vec<Point>], style: u16, limits: &TopologyLimits) -> Re
             }
         }
     }
+    let mut contacts = Vec::new();
+    let mut parents: Vec<Option<usize>> = vec![None; rings.len()];
     for i in 0..rings.len() {
         for j in i + 1..rings.len() {
             work.step()?;
             if disjoint(boxes[i], boxes[j], e) {
                 continue;
             }
+            let mut contact = None;
             for a in 0..rings[i].len() {
+                let p = rings[i][a];
+                let q = rings[i][(a + 1) % rings[i].len()];
                 for b in 0..rings[j].len() {
                     work.step()?;
-                    if intersects(
-                        rings[i][a],
-                        rings[i][(a + 1) % rings[i].len()],
-                        rings[j][b],
-                        rings[j][(b + 1) % rings[j].len()],
-                        e,
-                    ) {
-                        return Err(error(
-                            ErrorKind::UnsupportedFeature,
-                            "intersecting/touching HATCH loops",
-                        ));
+                    let u = rings[j][b];
+                    let v = rings[j][(b + 1) % rings[j].len()];
+                    if intersects(p, q, u, v, e) {
+                        let point = shared_endpoint(p, q, u, v, e)?;
+                        if contact.is_some_and(|prev| prev != point) {
+                            return Err(error(
+                                ErrorKind::UnsupportedFeature,
+                                "multiple HATCH contacts between two rings",
+                            ));
+                        }
+                        contact = Some(point);
                     }
                 }
             }
-        }
-    }
-    let mut parents = vec![None; rings.len()];
-    for i in 0..rings.len() {
-        let mut smallest = f64::INFINITY;
-        for j in 0..rings.len() {
-            work.step()?;
-            if i == j
-                || areas[j] <= areas[i]
-                || areas[j] >= smallest
-                || disjoint(boxes[i], boxes[j], e)
+            let (small, large) = if areas[i] < areas[j] { (i, j) } else { (j, i) };
+            let probe = if let Some(point) = contact {
+                if contacts.len() >= limits.max_rings {
+                    return Err(error(
+                        ErrorKind::LimitExceeded,
+                        "HATCH vertex contact budget",
+                    ));
+                }
+                contacts.push(VertexContact {
+                    rings: [i, j],
+                    point,
+                });
+                // Never use the common vertex for the containment test.
+                // With no further intersections the rest of the ring is
+                // connected and lies on just one side of the other boundary.
+                usize::from(rings[small][0] == point)
+            } else {
+                0
+            };
+            if areas[small] < areas[large]
+                && parents[small].is_none_or(|parent| areas[large] < areas[parent])
+                && inside(rings[small][probe], &rings[large], e, &mut work)?
             {
-                continue;
-            }
-            if inside(rings[i][0], &rings[j], e, &mut work)? {
-                parents[i] = Some(j);
-                smallest = areas[j];
+                parents[small] = Some(large);
             }
         }
     }
@@ -564,11 +671,14 @@ pub fn classify(rings: &[Vec<Point>], style: u16, limits: &TopologyLimits) -> Re
         };
         regions.push(Region { outer: i, holes });
     }
-    Ok(Topology {
-        parents,
-        depths,
-        regions,
-    })
+    Ok((
+        Topology {
+            parents,
+            depths,
+            regions,
+        },
+        contacts,
+    ))
 }
 
 // Pattern definitions are already expressed in final OCS angle/spacing/phase.

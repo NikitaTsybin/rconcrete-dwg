@@ -145,6 +145,11 @@ pub(super) fn validate(h: &Hatch, remaining: usize) -> Result<([f64; 6], usize)>
     }
     let limits = BoundaryLimits::default();
     let rings = h.boundary_rings_ocs(&limits).map_err(|e| e.to_string())?;
+    // A display split cannot be serialized as the original pinched path:
+    // some CAD operations cannot measure it. Keep export conservative.
+    if rings.len() != h.paths.len() {
+        return Err("Pinched HATCH requires separate boundary paths for export".into());
+    }
     classify(&rings, h.style, &TopologyLimits::default()).map_err(|e| e.to_string())?;
     let z = h.elevation;
     let mut bounds = [

@@ -113,8 +113,13 @@ pub(crate) fn read(
         };
         let (declared_instances, file_version) = if modern {
             let count = r.bit_long()?;
-            let v = r.bit_short()?;
-            let m = r.bit_short()?;
+            // ODA §5.8, R2007+ class stream: both version fields are BL.
+            // Small values encode like BS. A maintenance level above 255
+            // occupies four bytes after the prefix.
+            let v = u16::try_from(r.bit_long()?)
+                .map_err(|_| r.error(ErrorKind::LimitExceeded, "class DWG version"))?;
+            let m = u16::try_from(r.bit_long()?)
+                .map_err(|_| r.error(ErrorKind::LimitExceeded, "class maintenance version"))?;
             r.bit_long()?;
             r.bit_long()?;
             (Some(count), Some((v, m)))
@@ -145,6 +150,26 @@ pub(crate) fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn long_maintenance_does_not_shift_the_next_class() {
+        // Independent AC1032 bit vector. Two object classes with names
+        // (A,a,X) and (B,b,Y), version 33, maintenance BL 328 and 42.
+        let payload: &[u8] = &[
+            154, 1, 0, 0, 61, 64, 64, 0, 39, 160, 12, 60, 192, 80, 20, 132, 72, 1, 0, 0, 163, 212,
+            6, 30, 96, 40, 26, 66, 149, 82, 2, 130, 0, 128, 176, 128, 32, 43, 0, 8, 10, 16, 2, 2,
+            196, 0, 128, 172, 128, 78, 0, 64,
+        ];
+        let mut buf = START.to_vec();
+        buf.extend((payload.len() as u64).to_le_bytes());
+        buf.extend_from_slice(payload);
+        buf.extend(crc16(&buf[16..], 0xc0c1).to_le_bytes());
+        buf.extend(START.map(|x| !x));
+        let classes = read(&buf, Version::R2018, 0, 30, &Limits::default(), &mut 0).unwrap();
+        assert_eq!(classes[&500].file_version, Some((33, 328)));
+        assert_eq!(classes[&501].file_version, Some((33, 42)));
+        assert_eq!(classes[&501].declared_instances, Some(3));
+        assert_eq!(classes[&501].dxf_name, "Y");
+    }
     #[test]
     fn empty_table_crc_and_invalid_lengths() {
         let mut buf = START.to_vec();

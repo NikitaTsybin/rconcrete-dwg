@@ -41,7 +41,19 @@ fn decode<'a>(
             }
             b"9" if header => key = v,
             b"1" if key == b"$ACADVER" => {
-                version = crate::detect_version(v)?;
+                version = if v == b"AC1009" {
+                    Version::R12
+                } else if v.len() == 6 {
+                    crate::detect_version(v).map_err(|_| {
+                        Error::new(ErrorKind::UnsupportedVersion, 0, "unknown DXF $ACADVER")
+                    })?
+                } else {
+                    return Err(Error::new(
+                        ErrorKind::UnsupportedVersion,
+                        0,
+                        "invalid DXF $ACADVER",
+                    ));
+                };
                 declared_version = true;
             }
             b"3" if key == b"$DWGCODEPAGE" => {

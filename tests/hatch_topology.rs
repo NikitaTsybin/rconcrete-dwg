@@ -271,3 +271,85 @@ fn sheet_fills_close_in_ocs_and_in_their_insert_without_leaking_to_modelspace() 
     }
     assert_eq!(placed, 450);
 }
+
+#[test]
+fn pinched_polyline_preserves_source_and_both_lobes() {
+    use rconcrete_dwg::{
+        cad::Writer,
+        hatch_topology::classify_with_contacts,
+        hatches::{Boundary, Hatch},
+    };
+    let points = [
+        [0., 0.],
+        [2., 0.],
+        [2., 2.],
+        [0., 2.],
+        [0., -0.],
+        [-1., 0.],
+        [-1., -1.],
+        [0., -1.],
+    ];
+    let hatch = Hatch::solid(vec![Boundary {
+        flags: 3,
+        object_handles: vec![],
+        geometry: BoundaryGeometry::Polyline {
+            closed: true,
+            bulges_present: false,
+            vertices: points
+                .into_iter()
+                .map(|point| HatchVertex { point, bulge: 0. })
+                .collect(),
+        },
+    }]);
+    let raw = hatch.clone();
+    let projected = hatch
+        .boundary_rings_ocs_with_sources(&Default::default())
+        .unwrap();
+    assert_eq!(projected.source_paths, [0, 0]);
+    assert_eq!(projected.rings[0], points[..4]);
+    assert_eq!(projected.rings[1], points[4..]);
+    let transformed = hatch
+        .boundary_rings(Affine3::IDENTITY, 2., &Default::default())
+        .unwrap();
+    assert_eq!(transformed[0][2], [4., 4.]);
+    let (top, contacts) = classify_with_contacts(&transformed, 0, &Default::default()).unwrap();
+    assert_eq!(contacts.len(), 1);
+    assert_eq!(contacts[0].point, [0., 0.]);
+    assert_eq!(top.regions.len(), 2);
+    assert_eq!(top.parents, [None, None]);
+    assert_eq!(hatch, raw);
+    assert!(Writer::default().add_hatch("0", 7, hatch).is_err());
+}
+#[test]
+fn point_contact_does_not_fill_a_hole_or_depend_on_start_vertex() {
+    use rconcrete_dwg::hatch_topology::classify_with_contacts;
+    let outer = vec![[0., 0.], [10., 0.], [10., 10.], [0., 10.]];
+    let hole = vec![[0., 0.], [4., 1.], [1., 4.]];
+    for reverse in [false, true] {
+        let mut inner = hole.clone();
+        if reverse {
+            inner.reverse();
+        }
+        for _ in 0..3 {
+            let rings = [outer.clone(), inner.clone()];
+            let (top, c) = classify_with_contacts(&rings, 0, &Default::default()).unwrap();
+            assert_eq!(top.parents, [None, Some(0)]);
+            assert_eq!(top.regions[0].holes, [1]);
+            assert_eq!(c.len(), 1);
+            assert_eq!(c[0].rings, [0, 1]);
+            assert_eq!(c[0].point, [0., 0.]);
+            assert!(classify(&rings, 2, &Default::default()).unwrap().regions[0]
+                .holes
+                .is_empty());
+            inner.rotate_left(1);
+        }
+    }
+    for bad in [
+        vec![[0., 0.], [4., 0.], [2., 2.]],             // shared edge
+        vec![[0., 0.], [3., 1.], [10., 10.], [1., 3.]], // two contacts
+        vec![[0., 0.], [12., 1.], [1., 3.]],            // crossing elsewhere
+        vec![[0., 5.], [2., 4.], [2., 6.]],             // T-junction
+    ] {
+        assert!(classify(&[outer.clone(), bad], 0, &Default::default()).is_err());
+    }
+}

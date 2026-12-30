@@ -1,10 +1,16 @@
-# rconcrete-dwg 0.5.1
+# rconcrete-dwg 0.5.2
 
 Самостоятельная библиотека Rust для чтения DWG и текстового DXF и создания чертежей R2000. Доступны [Python](python/README.md) и сборка для WebAssembly.
 
-[Релиз v0.5.1 на GitHub](https://github.com/NikitaTsybin/rconcrete-dwg/releases/tag/v0.5.1) содержит проверенный Python wheel для Windows x64 и его SHA-256. При переходе с 0.4.0 учтите [несовместимые изменения API](CHANGELOG.md#несовместимые-изменения).
+[Версия 0.5.2](https://github.com/NikitaTsybin/rconcrete-dwg/releases/tag/v0.5.2) доступна в исходниках. [Предыдущий релиз v0.5.1 на GitHub](https://github.com/NikitaTsybin/rconcrete-dwg/releases/tag/v0.5.1) содержит проверенный Python wheel для Windows x64 и его SHA-256. При переходе с 0.4.0 учтите [несовместимые изменения API](CHANGELOG.md#несовместимые-изменения).
 
 [Изменения API](CHANGELOG.md) · [Пример с двумя приложениями](examples/metadata.rs) · [Проверки](VALIDATION.md)
+
+## Чтение в 0.5.2
+
+Текстовый DXF с [`$ACADVER=AC1009`](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-DXF/files/GUID-A85E8E67-27CD-4C59-BE61-4DC9FADBE74A.htm) распознаётся как `Version::R12`. Эта сигнатура общая для R11/R12. В исчерпывающий `match` по `Version` добавьте ветвь `R12`. Без декларации кодировки применяется `fallback_encoding`. Поддерживается существующий набор сущностей текстового DXF. Поддержка двоичных файлов этой версии не добавлена.
+
+В `read_annotated` для DWG R2007+ исправлено чтение версий пользовательских классов. Проверки идентификаторов классов сохранены. О касаниях контуров и сопоставлении индексов колец с путями см. [HATCH](#hatch-geometry-и-pattern-api).
 
 ## Два режима чтения
 
@@ -642,14 +648,14 @@ ACAD и расширения сторонних приложений не инт
 
 ## Подключение в Rust
 
-Для подключения версии 0.5.1 по тегу GitHub добавьте зависимость в `Cargo.toml`.
+Для подключения версии 0.5.2 по тегу GitHub добавьте зависимость в `Cargo.toml`.
 
 ```toml
 [dependencies]
-rconcrete-dwg = { git = "https://github.com/NikitaTsybin/rconcrete-dwg.git", tag = "v0.5.1" }
+rconcrete-dwg = { git = "https://github.com/NikitaTsybin/rconcrete-dwg.git", tag = "v0.5.2" }
 ```
 
-Для сборки 0.5.1 с локальной копией укажите путь к библиотеке в `Cargo.toml`.
+Для сборки 0.5.2 с локальной копией укажите путь к библиотеке в `Cargo.toml`.
 
 ```toml
 [dependencies]
@@ -962,8 +968,14 @@ Background/columns/annotative edge fixtures ещё нужны; графичес�
 
 `h.boundary_rings(transform, unit_mm, &BoundaryLimits)` даёт замкнутые XY кольца
 в миллиметрах после OCS/INSERT. `h.boundary_rings_ocs(&limits)` даёт исходные OCS
-кольца для pattern clipping; в этом методе tolerance fields задаются в исходных
-единицах. Индексы колец совпадают с `h.paths`.
+кольца для обрезки штрихов. В этом методе допуски задаются в исходных единицах.
+При однократном точном повторе вершины путь может разделиться на два кольца
+с одинаковым направлением обхода. Исходные `h.paths` сохраняются.
+Для связи с ними используйте `boundary_rings_with_sources` или
+`boundary_rings_ocs_with_sources`. Индекс пути для кольца `i` доступен
+в `projected.source_paths[i]`. Перед заливкой всегда классифицируйте весь набор колец.
+Экспорт пути с самокасанием блокируется, поскольку исходный путь может не иметь
+измеримой площади в CAD. Для записи такого контура нужны отдельные проверенные пути.
 
 У круговых рёбер HATCH поля `Edge::Arc.start` и `end` сохраняют исходные углы
 в радианах от оси +X по направлению обхода. Для обхода по часовой стрелке
@@ -974,8 +986,23 @@ Background/columns/annotative edge fixtures ещё нужны; графичес�
 
 `hatch_topology::classify(rings, style, &TopologyLimits)` возвращает parents/depths
 и regions с outer/holes: Normal — odd parity и островки, Outer — без островков,
-Ignore — без отверстий. Пересечения/касания/self-intersections не подменяются
-независимыми solid-полигонами, а дают явный unsupported.
+Ignore — без отверстий. Разрешена одна точная общая вершина на пару колец.
+Для определения вложенности используется точка вне касания. Пересечения, общий
+отрезок, примыкание к середине ребра и неоднозначные касания отклоняются.
+`classify_with_contacts` возвращает топологию и список `VertexContact`
+с индексами двух колец и координатой касания. Если индексы исходных путей
+совпадают, это части одного пути. Результат относится к заданной проекции.
+
+```rust,ignore
+let projected = h.boundary_rings_ocs_with_sources(&Default::default())?;
+let (topology, contacts) = rconcrete_dwg::hatch_topology::classify_with_contacts(
+    &projected.rings, h.style, &Default::default(),
+)?;
+for contact in contacts {
+    let paths = contact.rings.map(|i| projected.source_paths[i]);
+    println!("{:X} {:?} {:?}", h.info.handle, paths, contact.point);
+}
+```
 
 `h.pattern_segments(rings_ocs, topology, &PatternLimits)` возвращает отрезки OCS.
 Затем вызывающий применяет OCS/elevation, INSERT и mm/unit. `[p,p]` означает точку
