@@ -1,4 +1,4 @@
-use super::{cp1251, encode_plan, Plan, Record, Result, MODEL};
+use super::{cp1251, Result};
 use crate::{geometry::bulge_arc, Limits};
 use std::{
     collections::BTreeMap,
@@ -6,6 +6,13 @@ use std::{
 };
 
 pub(super) enum Shape {
+    Point([f64; 3]),
+    Insert {
+        block: u64,
+        position: [f64; 3],
+        rotation: f64,
+        scale: [f64; 3],
+    },
     Path {
         vertices: Vec<[f64; 3]>,
         closed: bool,
@@ -25,6 +32,8 @@ pub(super) enum Shape {
 impl Shape {
     pub fn kind(&self) -> &'static str {
         match self {
+            Self::Point(_) => "POINT",
+            Self::Insert { .. } => "INSERT",
             Self::Path { .. } => "LWPOLYLINE",
             Self::Line(..) => "LINE",
             Self::Round { angles: None, .. } => "CIRCLE",
@@ -70,9 +79,9 @@ impl Label {
 }
 
 /// A new R2000 model-space drawing. All lengths are in millimetres.
-/// This builder never fabricates an external-editor passport.
 #[derive(Default)]
 pub struct DwgWriter {
+    pub(super) state: super::plan::State,
     pub(super) catalog: super::catalog::Catalog,
     pub(super) items: Vec<(String, Shape)>,
     pub(super) layers: BTreeMap<String, (String, String)>,
@@ -82,7 +91,7 @@ pub struct DwgWriter {
     pub(super) bounds: Option<[f64; 6]>,
 }
 
-fn extend(bounds: &mut [f64; 6], x: f64, y: f64, z: f64) {
+pub(super) fn extend(bounds: &mut [f64; 6], x: f64, y: f64, z: f64) {
     for (i, v) in [x, y, z].into_iter().enumerate() {
         bounds[i] = bounds[i].min(v);
         bounds[i + 3] = bounds[i + 3].max(v);
@@ -218,10 +227,7 @@ impl DwgWriter {
 
     /// One validated drawing, two independent serializers.
     pub fn write(&self, format: crate::cad::Format) -> Result<Vec<u8>> {
-        match format {
-            crate::cad::Format::Dwg => self.to_bytes(),
-            crate::cad::Format::Dxf => super::ascii::encode(self),
-        }
+        Ok(self.write_with_map(format)?.bytes)
     }
 
     pub fn add_line(
@@ -338,7 +344,13 @@ impl DwgWriter {
         self.push(layer, color, b, Shape::Label(label, style))
     }
 
-    fn push(&mut self, layer: &str, color: u8, bounds: [f64; 6], shape: Shape) -> Result<()> {
+    pub(super) fn push(
+        &mut self,
+        layer: &str,
+        color: u8,
+        bounds: [f64; 6],
+        shape: Shape,
+    ) -> Result<()> {
         if self.items.len() >= Limits::default().max_instances
             || bounds.iter().any(|x| !x.is_finite())
         {
@@ -354,7 +366,7 @@ impl DwgWriter {
         {
             return Err("Invalid DWG layer name".into());
         }
-        let key = layer.to_lowercase();
+        let key = crate::metadata::name_key(layer);
         if color == 0 || (layer == "0" && color != 7) {
             return Err("Expected ACI 1..255, layer 0 uses 7".into());
         }
@@ -374,6 +386,9 @@ impl DwgWriter {
                 .entry(key)
                 .or_insert_with(|| (layer.to_owned(), aci));
         }
+        if let Some((id, _)) = self.state.active {
+            self.state.members.insert(self.items.len(), id);
+        }
         self.items.push((layer.to_owned(), shape));
         self.bounds = Some(bounds);
         Ok(())
@@ -381,76 +396,11 @@ impl DwgWriter {
 
     /// Return binary AC1015 bytes, preserving the builder for further additions.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
-        let ext = self.bounds.ok_or("Cannot write an empty drawing")?;
-        let layers: Vec<_> = self
-            .layers
-            .values()
-            .enumerate()
-            .map(|(i, (name, color))| Record {
-                kind: "LAYER",
-                id: self.catalog.first_layer() as u32 + i as u32,
-                tags: vec![(2, name.as_str()), (62, color.as_str())],
-                shape: None,
-            })
-            .collect();
-        let first = self.catalog.first_layer() as u32 + layers.len() as u32;
-        let items = self
-            .items
-            .iter()
-            .enumerate()
-            .map(|(i, (layer, shape))| Record {
-                kind: shape.kind(),
-                id: first + i as u32,
-                tags: vec![(8, layer.as_str())],
-                shape: Some(shape),
-            })
-            .collect();
-        let mut blocks = BTreeMap::new();
-        let mut owned = BTreeMap::from([(MODEL, items)]);
-        let (pictures, _) = self.pictures();
-        for (id, name, picture) in pictures
-            .iter()
-            .map(|(i, d)| (*i, d.name.as_str(), d.picture.as_slice()))
-            .chain(self.catalog.arrow_shapes())
-        {
-            let h = id as u32;
-            blocks.insert(name, h);
-            let mut list = vec![Record {
-                kind: "BLOCK",
-                id: h + 1,
-                tags: vec![(2, name), (10, "0"), (20, "0")],
-                shape: None,
-            }];
-            list.extend(picture.iter().enumerate().map(|(i, shape)| Record {
-                kind: shape.kind(),
-                id: h + 3 + i as u32,
-                tags: vec![(8, "0")],
-                shape: Some(shape),
-            }));
-            list.push(Record {
-                kind: "ENDBLK",
-                id: h + 2,
-                tags: vec![],
-                shape: None,
-            });
-            owned.insert(h, list);
-        }
-        encode_plan(
-            Plan {
-                ext,
-                view: view(ext),
-                app: 0,
-                manifest: None,
-                layers,
-                blocks,
-                owned,
-            },
-            Some(&self.catalog),
-        )
+        self.write(crate::cad::Format::Dwg)
     }
 }
 
-fn view([x, y, _, u, v, _]: [f64; 6]) -> [f64; 4] {
+pub(super) fn view([x, y, _, u, v, _]: [f64; 6]) -> [f64; 4] {
     let h = (v - y).max((u - x) / 1.5).max(1.) * 1.1;
     [h, 1.5 * h, x * 0.5 + u * 0.5, y * 0.5 + v * 0.5]
 }

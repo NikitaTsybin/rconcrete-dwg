@@ -1,6 +1,6 @@
 //! Own ODA5.4.1 §20.4.75 pp188–191, §20.3 fixed/dynamic type distinction.
 //! Raw fixed-type0x4E HATCH reader. Dynamic class numbers are skipped;
-//! boundaries/patterns are preserved, not yet filled or converted to FEM objects.
+//! boundaries/patterns are preserved.
 use crate::{
     bits::BitReader,
     common::{resolved, CommonEntity},

@@ -6,10 +6,10 @@ use super::{
 };
 use crate::{crc::crc16, r2000, Limits};
 
-const EMPTY: &[u8; 98_583] = include_bytes!("empty_ac1015.bin");
+pub(super) const EMPTY: &[u8; 98_172] = include_bytes!("empty_ac1015.bin");
 const HEADER_END: usize = 938;
 const OBJECTS: usize = 1836;
-const SECOND: usize = 98431;
+const SECOND: usize = 98020;
 
 fn modular(out: &mut Vec<u8>, mut value: u32, signed: bool) {
     while value >= (if signed { 64 } else { 128 }) {
@@ -33,7 +33,12 @@ fn directory(out: &mut [u8], index: usize, at: usize, size: usize) {
     out[pos + 4..pos + 8].copy_from_slice(&(size as u32).to_le_bytes());
 }
 
-pub(super) fn encode(mut records: Records, ext: [f64; 6], view: [f64; 4]) -> Result<Vec<u8>> {
+pub(super) fn encode(
+    mut records: Records,
+    ext: [f64; 6],
+    view: [f64; 4],
+    entries: &[(&str, u32)],
+) -> Result<Vec<u8>> {
     let limits = Limits::default();
     let header = r2000::header(EMPTY).map_err(|e| e.to_string())?;
     let objects =
@@ -44,18 +49,22 @@ pub(super) fn encode(mut records: Records, ext: [f64; 6], view: [f64; 4]) -> Res
         let n = u16::from_le_bytes([EMPTY[pos], EMPTY[pos + 1]]) as usize;
         let body = &EMPTY[pos + 2..pos + 2 + n];
         match h {
-            10 if records.contains_key(&super::MANIFEST) => {
-                // Append the manifest to the named object dictionary. Its 19
-                // existing names and 19 owner references remain unchanged.
+            10 if !entries.is_empty() => {
+                // Append user entries to the named object dictionary. Its 18
+                // existing names and 18 owner references remain unchanged.
                 let mut b = Bits::object(42, 10);
-                b.bl(20);
+                b.bl(18 + entries.len());
                 b.bs(1);
                 b.byte(0);
-                b.copy(body, 90, 2896);
-                b.name(super::APP);
+                b.copy(body, 90, 2798);
+                for &(key, _) in entries {
+                    b.tv(key)?;
+                }
                 b.refs();
-                b.copy(body, 2896, 3224);
-                b.handle(2, super::MANIFEST);
+                b.copy(body, 2798, 3110);
+                for &(_, id) in entries {
+                    b.handle(2, id);
+                }
                 records.insert(h, b.record()?);
             }
             47 => {

@@ -231,3 +231,85 @@ fn paired_dxf_dwg_geometry() {
         }
     }
 }
+
+fn dxf_line(tags: &str) -> String {
+    format!("0\nLINE\n{tags}10\n1\n20\n2\n11\n3\n21\n4\n")
+}
+
+#[test]
+fn dxf_space_uses_explicit_flag_before_layout_name() {
+    let limits = Limits::default();
+    for (tags, expected) in [
+        ("67\n0\n410\nSheet A\n", EntitySpace::Model),
+        ("410\nModel\n67\n1\n", EntitySpace::Paper),
+        ("67\n1\n", EntitySpace::Paper),
+        ("67\n0\n", EntitySpace::Model),
+        ("410\n  moDEL  \n", EntitySpace::Model),
+        ("410\nМоДеЛь\n", EntitySpace::Model),
+        ("410\n  \n", EntitySpace::Model),
+        ("410\nSheet B\n", EntitySpace::Paper),
+        ("410\nModel 1\n", EntitySpace::Paper),
+        ("", EntitySpace::Model),
+    ] {
+        let mut bytes = vec![0xef, 0xbb, 0xbf];
+        bytes.extend(sample(&dxf_line(tags)));
+        let d = cad::read(&bytes, &limits).unwrap();
+        assert_eq!(d.lines[0].space, expected, "{tags:?}");
+        assert_eq!(
+            d.modelspace_instances(&limits).unwrap().len(),
+            usize::from(expected == EntitySpace::Model),
+            "{tags:?}"
+        );
+    }
+    for value in ["-1", "2", "abc"] {
+        let line = dxf_line(&format!("67\n{value}\n410\nModel\n"));
+        assert!(cad::read(&sample(&line), &limits).is_err());
+    }
+}
+
+#[test]
+fn dxf_negative_entity_aci_is_local_and_preserves_color() {
+    let limits = Limits::default();
+    let mut body = dxf_line("62\n-3\n420\n66051\n60\n0\n");
+    body.push_str(&dxf_line("62\n7\n60\n1\n"));
+    body.push_str(&dxf_line("62\n0\n"));
+    body.push_str(&dxf_line(""));
+    body.push_str("0\nCIRCLE\n10\n0\n20\n1\n40\n2\n62\n-255\n");
+    let d = cad::read(&sample(&body), &limits).unwrap();
+    assert!(d.lines[0].invisible && d.lines[1].invisible);
+    assert_eq!(d.lines[0].color_index, 3);
+    assert_eq!(d.lines[0].true_color, Some(66051));
+    assert_eq!(d.lines[2].color_index, 0);
+    assert_eq!(d.lines[3].color_index, 256);
+    assert_eq!(d.circles[0].info.color_index, 255);
+    assert!(d.circles[0].info.invisible);
+    assert!(d.layers[&d.lines[0].layer_handle].visible());
+    assert_eq!(d.modelspace_instances(&limits).unwrap().len(), 2);
+    for value in ["-32768", "-257", "257", "65535", "1.5"] {
+        let line = dxf_line(&format!("62\n{value}\n"));
+        assert!(cad::read(&sample(&line), &limits).is_err(), "{value}");
+    }
+}
+
+#[test]
+fn dxf_layer_off_and_block_ownership_remain_independent() {
+    let s = concat!(
+        "0\nSECTION\n2\nTABLES\n0\nLAYER\n2\nOff\n62\n-4\n0\nENDSEC\n",
+        "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nPart\n10\n0\n20\n0\n",
+        "0\nLINE\n67\n1\n410\nSheet\n10\n0\n20\n0\n11\n1\n21\n1\n",
+        "0\nENDBLK\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n",
+        "0\nINSERT\n2\nPart\n10\n0\n20\n0\n8\nOff\n",
+        "0\nINSERT\n2\nPart\n10\n0\n20\n0\n62\n-1\n",
+        "0\nINSERT\n2\nPart\n10\n0\n20\n0\n",
+        "0\nENDSEC\n0\nEOF\n"
+    );
+    let limits = Limits::default();
+    let d = cad::read(s.as_bytes(), &limits).unwrap();
+    assert_eq!(
+        d.lines[0].space,
+        EntitySpace::OwnedBy(d.inserts[0].block_handle)
+    );
+    assert!(d.layers[&d.inserts[0].info.layer_handle].off());
+    assert!(d.inserts[1].info.invisible);
+    assert_eq!(d.modelspace_instances(&limits).unwrap().len(), 1);
+}

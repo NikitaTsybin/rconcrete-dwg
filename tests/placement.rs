@@ -94,8 +94,7 @@ fn check_world_lines(drawing: rconcrete_dwg::Drawing, records: Vec<support::Reco
         let owner = r
             .fields
             .iter()
-            .filter(|(c, _)| *c == 330)
-            .last()
+            .rfind(|(c, _)| *c == 330)
             .unwrap()
             .1
             .as_str();

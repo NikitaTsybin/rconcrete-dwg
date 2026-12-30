@@ -1,6 +1,8 @@
 //! Text DXF group pairs, model and block geometry. See Autodesk DXF reference.
 //! Unknown entities are counted by name, never guessed from similar fields.
 use crate::*;
+mod hatch;
+mod user;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 fn bad(s: &'static str) -> Error {
@@ -110,6 +112,39 @@ impl<'a> Rec<'a> {
 }
 const MODEL: &str = "*model_space";
 const PAPER: &str = "*paper_space";
+pub(crate) fn entity_space(flag: Option<&str>, layout: Option<&str>) -> Result<EntitySpace> {
+    // 67 is the explicit space flag. 410 is a layout name and may be localized.
+    if let Some(flag) = flag {
+        return match integer::<u16>(flag)? {
+            0 => Ok(EntitySpace::Model),
+            1 => Ok(EntitySpace::Paper),
+            _ => Err(bad("DXF space flag (67)")),
+        };
+    }
+    let layout = layout.unwrap_or_default().trim();
+    if layout.is_empty()
+        || layout.eq_ignore_ascii_case("Model")
+        || layout.eq_ignore_ascii_case(MODEL)
+        || (layout.len() == "модель".len() && layout.to_lowercase() == "модель")
+    {
+        Ok(EntitySpace::Model)
+    } else {
+        Ok(EntitySpace::Paper)
+    }
+}
+
+pub(crate) fn entity_color(raw: Option<&str>, default: u16) -> Result<(u16, bool)> {
+    let Some(value) = raw else {
+        return Ok((default, false));
+    };
+    let color = integer::<i16>(value)?;
+    let index = color.unsigned_abs();
+    if index > 256 {
+        return Err(bad("DXF color"));
+    }
+    Ok((index, color < 0))
+}
+
 fn empty_block(handle: u64, name: &str) -> Block {
     Block {
         handle,
@@ -130,6 +165,7 @@ fn empty_block(handle: u64, name: &str) -> Block {
         layout_handle: 0,
     }
 }
+use crate::metadata::name_key;
 struct Import<'a> {
     d: Drawing,
     limits: &'a Limits,
@@ -137,9 +173,11 @@ struct Import<'a> {
     ids: BTreeSet<u64>,
     layers: BTreeMap<String, u64>,
     styles: BTreeMap<String, u64>,
+    dimstyles: BTreeSet<String>,
     blocks: BTreeMap<String, u64>,
     current: Option<u64>,
     polyline: Option<LegacyPolyline>,
+    hatch_used: usize,
     vertices: usize,
     text: usize,
     seen_entities: bool,
@@ -158,8 +196,46 @@ impl Import<'_> {
         }
         Ok(h)
     }
+    fn appearance(&mut self, r: &Rec, layer: bool) -> Result<()> {
+        let expected = if layer { "Continuous" } else { "ByLayer" };
+        let mut skip = |code: u16| {
+            *self
+                .d
+                .skipped_features
+                .entry(format!("DXF {} group {code}", r.kind))
+                .or_default() += 1;
+        };
+        if r.get(6)
+            .is_some_and(|s| !s.trim().eq_ignore_ascii_case(expected))
+        {
+            skip(6);
+        }
+        // Non-default layer attributes are not emitted by the R2000 exporter.
+        if layer {
+            if r.int(370, -3i16)? != -3 {
+                skip(370);
+            }
+            if r.int(290, 1u16)? == 0 {
+                skip(290);
+            }
+            if r.get(440).is_some() {
+                skip(440);
+            }
+        }
+        for code in [347, 390, 430] {
+            if let Some(s) = r.get(code) {
+                if !(layer && code == 390 && s.trim() == "13") {
+                    skip(code);
+                }
+            }
+        }
+        if !layer && r.int(284, 0u16)? != 0 {
+            skip(284);
+        }
+        Ok(())
+    }
     fn layer(&mut self, name: &str, r: Option<&Rec>) -> Result<u64> {
-        let key = name.to_lowercase();
+        let key = name_key(name);
         if let Some(&h) = self.layers.get(&key) {
             if r.is_some() {
                 return Err(bad("duplicate DXF layer"));
@@ -171,6 +247,7 @@ impl Import<'_> {
         let mut c = 7i16;
         let mut rgb = None;
         if let Some(r) = r {
+            self.appearance(r, true)?;
             let f = r.int::<u16>(70, 0)?;
             flags = (f & 1) | ((f & 2) << 1) | ((f & 4) << 1);
             if r.int(290, 1u16)? != 0 {
@@ -203,7 +280,7 @@ impl Import<'_> {
         Ok(h)
     }
     fn block(&mut self, name: &str, record: Option<&Rec>) -> Result<u64> {
-        let key = name.to_lowercase();
+        let key = name_key(name);
         if let Some(&h) = self.blocks.get(&key) {
             if record.is_some() {
                 return Err(bad("duplicate DXF block record"));
@@ -250,7 +327,14 @@ impl Import<'_> {
             }
             ("TABLES", "STYLE") => {
                 let h = self.id(Some(r))?;
-                self.styles.insert(r.req(2)?.to_lowercase(), h);
+                if self.styles.insert(name_key(r.req(2)?), h).is_some() {
+                    return Err(bad("duplicate DXF text style"));
+                }
+            }
+            ("TABLES", "DIMSTYLE") => {
+                if !self.dimstyles.insert(name_key(r.req(2)?)) {
+                    return Err(bad("duplicate DXF dimension style"));
+                }
             }
             ("TABLES", "BLOCK_RECORD") => {
                 self.block(r.req(2)?, Some(r))?;
@@ -294,12 +378,8 @@ impl Import<'_> {
             ("BLOCKS" | "ENTITIES", _) => {
                 let space = if section == "BLOCKS" {
                     EntitySpace::OwnedBy(self.current.ok_or(bad("geometry outside DXF block"))?)
-                } else if r.int(67, 0u16)? == 1
-                    || r.get(410).is_some_and(|s| !s.eq_ignore_ascii_case("Model"))
-                {
-                    EntitySpace::Paper
                 } else {
-                    EntitySpace::Model
+                    entity_space(r.get(67), r.get(410))?
                 };
                 self.entity(space, r)?;
             }
@@ -310,32 +390,92 @@ impl Import<'_> {
     fn entity(&mut self, space: EntitySpace, r: &Rec) -> Result<()> {
         let h = self.id(Some(r))?;
         let layer_handle = self.layer(r.get(8).unwrap_or("0"), None)?;
+        // Preserve the ACI and suppress only this entity. Layer state comes from LAYER.
+        let (color_index, hidden) = entity_color(r.get(62), 256)?;
+        let weight = r.int(370, -1i16)?;
+        let lineweight = crate::strokes::from_dxf_weight(weight).unwrap_or_else(|| {
+            *self
+                .d
+                .skipped_features
+                .entry(format!("DXF entity 370 (invalid weight {weight})"))
+                .or_default() += 1;
+            29
+        });
+        self.appearance(r, false)?;
         let info = EntityInfo {
             handle: h,
             space,
             layer_handle,
-            color_index: r.int(62, 256)?,
+            color_index,
             true_color: r.get(420).map(integer).transpose()?,
             transparency: r.get(440).map(integer).transpose()?,
             color_book_handle: None,
             shadow_flags: None,
             shadow_handle: None,
-            invisible: r.int(60, 0u16)? != 0,
+            invisible: r.int(60, 0u16)? != 0 || hidden,
             linetype_scale: r.num(48, 1.)?,
-            lineweight: 29,
+            lineweight,
             previous_entity: None,
             next_entity: None,
         };
-        if info.color_index > 256 {
-            return Err(bad("DXF color"));
-        }
         let thickness = r.num(39, 0.)?;
         let style_handle = self
             .styles
-            .get(&r.get(7).unwrap_or("Standard").to_lowercase())
+            .get(&name_key(r.get(7).unwrap_or("Standard")))
             .copied()
             .unwrap_or(0);
         match r.kind {
+            "POINT" => self.d.points.push(Point {
+                info,
+                position: r.pt(10)?,
+                extrusion: r.normal()?,
+                thickness,
+                angle: r.num(50, 0.)?.to_radians(),
+            }),
+            "SOLID" | "3DFACE" => {
+                let c = r.pt(12)?;
+                let vertices = [
+                    r.pt(10)?,
+                    r.pt(11)?,
+                    c,
+                    if r.get(13).is_some() { r.pt(13)? } else { c },
+                ];
+                if r.kind == "SOLID" {
+                    self.d.solids.push(Solid {
+                        info,
+                        vertices_ocs: vertices,
+                        extrusion: r.normal()?,
+                        thickness,
+                    });
+                } else {
+                    let invisible_edges = r.int(70, 0u16)?;
+                    if invisible_edges > 15 {
+                        return Err(bad("3DFACE edge flags"));
+                    }
+                    self.d.faces.push(Face3d {
+                        info,
+                        vertices,
+                        invisible_edges,
+                    });
+                }
+            }
+            "HATCH" => {
+                let left = self.limits.max_hatch_items - self.hatch_used;
+                match hatch::parse(r, info, left) {
+                    Ok((h, n)) => {
+                        self.hatch_used += n;
+                        self.d.hatches.push(h);
+                    }
+                    Err(e) if e.kind == ErrorKind::UnsupportedFeature => {
+                        *self
+                            .d
+                            .skipped_features
+                            .entry(format!("DXF HATCH: {}", e.context))
+                            .or_default() += 1
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
             "LINE" => self.d.lines.push(Line {
                 handle: h,
                 space,
@@ -351,6 +491,8 @@ impl Import<'_> {
                 shadow_flags: None,
                 shadow_handle: None,
                 invisible: info.invisible,
+                lineweight,
+                linetype_scale: info.linetype_scale,
             }),
             "CIRCLE" | "ARC" => {
                 let radius = number(r.req(40)?)?;
@@ -610,7 +752,7 @@ impl Import<'_> {
                     return Err(limit("DXF INSERT array"));
                 }
                 self.pending
-                    .push((self.d.inserts.len(), r.req(2)?.to_lowercase()));
+                    .push((self.d.inserts.len(), name_key(r.req(2)?)));
                 self.d.inserts.push(Insert {
                     info,
                     block_handle: 0,
@@ -636,9 +778,13 @@ impl Import<'_> {
         Ok(())
     }
 }
-pub(super) fn read(bytes: &[u8], limits: &Limits) -> Result<Drawing> {
+pub(super) fn read(bytes: &[u8], limits: &Limits, metadata: bool) -> Result<Drawing> {
     let (text, version, code_page) = decode(bytes)?;
     let d = Drawing {
+        metadata: metadata.then(metadata::Metadata::default),
+        points: vec![],
+        faces: vec![],
+        solids: vec![],
         version,
         code_page,
         header: HeaderVariables {
@@ -678,9 +824,11 @@ pub(super) fn read(bytes: &[u8], limits: &Limits) -> Result<Drawing> {
         ids: BTreeSet::new(),
         layers: BTreeMap::new(),
         styles: BTreeMap::new(),
+        dimstyles: BTreeSet::new(),
         blocks: BTreeMap::new(),
         current: None,
         polyline: None,
+        hatch_used: 0,
         vertices: 0,
         text: 0,
         seen_entities: false,
@@ -755,6 +903,32 @@ pub(super) fn read(bytes: &[u8], limits: &Limits) -> Result<Drawing> {
                     return Err(limit("DXF objects"));
                 }
                 p.d.object_count += 1;
+                if p.d.metadata.is_some()
+                    && (section == "OBJECTS" || (section == "TABLES" && rec.kind == "APPID"))
+                {
+                    if rec.get(5).is_some() {
+                        p.id(Some(&rec))?;
+                    }
+                    if section == "OBJECTS"
+                        && !matches!(
+                            rec.kind,
+                            "DICTIONARY" | "XRECORD" | "ACDBDICTIONARYWDFLT" | "ACDBPLACEHOLDER"
+                        )
+                    {
+                        *p.d.skipped_features
+                            .entry(format!("DXF OBJECTS {}", rec.kind))
+                            .or_default() += 1;
+                    }
+                }
+                if let Some(m) = p.d.metadata.as_mut() {
+                    user::read(m, &section, &rec, limits)?;
+                }
+                // Embedded application data must not be interpreted as entity geometry.
+                if matches!(section.as_str(), "BLOCKS" | "ENTITIES") {
+                    if let Some(at) = rec.tags.iter().position(|(code, _)| *code == 1001) {
+                        rec.tags.truncate(at);
+                    }
+                }
                 p.record(&section, &rec)?;
             }
         }
@@ -783,6 +957,9 @@ pub(super) fn read(bytes: &[u8], limits: &Limits) -> Result<Drawing> {
         ins.block_handle = h;
         let block = p.d.blocks.get_mut(&h).ok_or(bad("missing DXF block"))?;
         block.insert_handles.push(ins.info.handle);
+    }
+    if let Some(m) = p.d.metadata.as_mut() {
+        m.validate_graph(limits)?;
     }
     Ok(p.d)
 }

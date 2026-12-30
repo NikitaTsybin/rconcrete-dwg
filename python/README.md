@@ -1,24 +1,69 @@
-# rconcretedwg
+# rconcretedwg 0.5.0
 
-Модуль для чтения и создания DWG и DXF из Python. В готовый пакет входят парсер и средства записи на Rust. Для работы не требуется установленный AutoCAD.
-
-## Установка в Windows
-
-Для **Windows x64** и стандартного **CPython 3.10+ (64 бита)** доступен [готовый Python-модуль](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.4.0/rconcretedwg-0.4.0-cp310-abi3-win_amd64.whl). Чтобы установить его без компиляции, выполните в PowerShell
+Для CPython 3.10+ под Windows x64 скачайте [wheel](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.5.0/rconcretedwg-0.5.0-cp310-abi3-win_amd64.whl) и [файл SHA-256](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.5.0/rconcretedwg-0.5.0-cp310-abi3-win_amd64.whl.sha256) из [релиза v0.5.0](https://github.com/NikitaTsybin/rconcrete-dwg/releases/tag/v0.5.0). Для проверки и установки выполните в папке загрузки команды PowerShell.
 
 ```powershell
-python -m pip install --upgrade "https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.4.0/rconcretedwg-0.4.0-cp310-abi3-win_amd64.whl"
+$wheel = "rconcretedwg-0.5.0-cp310-abi3-win_amd64.whl"
+$expected = ((Get-Content -LiteralPath "$wheel.sha256" -Raw) -split '\s+')[0]
+if ((Get-FileHash -LiteralPath $wheel -Algorithm SHA256).Hash -ne $expected) { throw "SHA-256 не совпадает" }
+python -m pip install "./$wheel"
 ```
 
-Для установки без доступа к сети скачайте файл заранее. Перейдите в папку с ним и выполните
+Для замены более ранней тестовой сборки с тем же номером добавьте `--force-reinstall`. В описании внутри wheel сохранена пометка о сборке для аудита. В релиз включён именно проверенный файл. Для сборки из исходников выполните `python -m pip install ./python` из корня репозитория.
 
-```powershell
-python -m pip install ".\rconcretedwg-0.4.0-cp310-abi3-win_amd64.whl"
+## Геометрия и метаданные
+
+```python
+import rconcretedwg as cad
+
+w = cad.Writer()
+block = w.begin_block("Метка")
+w.add_line([0, 0], [1, 0])
+w.end_block()
+inst = w.add_insert(block, [10, 20], rotation=0.5, scale=[2, 3, 1])
+p = w.add_point([1, 2, 3])
+w.register_app("DEMO")
+w.set_xdata(p, "DEMO", [(1000, "один"), (1000, "два"), (1005, inst)])
+root = w.ensure_dictionary(["NOTES"])
+ext = w.ensure_dictionary([], owner=inst)
+w.put_xrecord(root, "info", [(330, p), (90, 12)])
+w.put_xrecord(ext, "info", [(310, b"abc")])
+w.preflight("dwg")
+data, handles = w.write_with_map("dwg")
+doc = cad.read_bytes(data, metadata=True)
+print(doc.metadata["xdata"][handles[p]])
+print(doc.entities("INSERT"))
+issues = doc.preflight("dxf")
+if not issues:
+    dxf, new_handles = doc.write_with_map("dxf")
 ```
 
-Проверить установку можно командой `python -c "import rconcretedwg"`. Если модуль доступен, команда завершится без вывода.
+`read(path, metadata=True)` и `read_bytes(data, metadata=True)` загружают словари, APPID, XDATA и XRECORD. Без параметра `doc.metadata` равно `None`. Теги передаются последовательностью пар, повторяющиеся группы сохраняются. `w.last_id` возвращает ID последней сущности. Ссылки содержат ID текущего документа. Используйте возвращённую карту при обращении к новому файлу. Автоматический перенос ограничен подмножеством геометрии модели в миллиметрах, проверка выполняется в памяти.
 
-## Возможности 0.4.0
+## Ссылки и диагностика
+
+В XRECORD и XDATA передавайте handle целым числом. В группах 320–329 число записывается как есть. В группах 330–369 и 1005 передавайте ID объекта, который получит новый номер при записи. Строки с тем же текстом остаются строками.
+
+```python
+import rconcretedwg as cad
+
+w = cad.Writer()
+p = w.add_point([1, 2, 3])
+d = w.ensure_dictionary(["Набор"])
+rec = w.put_xrecord(d, "Ключ", [(320, 0xCAFE), (330, p), (1, "CAFE")])
+raw, ids = w.write_with_map("dwg")
+m = cad.read_bytes(raw, metadata=True).metadata
+assert m["records"][ids[rec]]["tags"] == [(320, 0xCAFE), (330, ids[p]), (1, "CAFE")]
+```
+
+Имена APPID, словарей и ключи сравниваются без учёта регистра по правилам [основного API](../README.md#имена). Повторное добавление ключа `КЛЮЧ` в тот же словарь вызовет `DwgError`. Полученные через `metadata` структуры Python содержат исходное написание.
+
+В DWG R2000 имена APPID и ключи словарей читаются в кодировке заголовка. При экспорте недоступный в Windows-1251 символ вызывает ошибку. Пустые позиции DWG с однобайтовой нулевой ссылкой `0x20` отмечаются в `doc.metadata["diagnostics"]`. Остальные пары остаются доступны. Экспорт такого документа заблокирован.
+
+Перед конвертацией проверьте `doc.preflight("dwg")` или `doc.preflight("dxf")`. XDATA на словаре сохраняется при чтении, но автоматический экспорт остановится с диагностикой. У LINE поле `lineweight` содержит индекс DWG, а `linetype_scale` — масштаб типа линии.
+
+## Форматы
+
 
 `read(path)` и `read_bytes(data)` распознают DWG и текстовый DXF по содержимому.
 `Writer.to_bytes()` сохраняет прежний формат DWG. Вызов
@@ -79,8 +124,8 @@ for handle, dim in report["dimensions"].items():
 
 Профиль записи ограничен R2000. Выходные файлы создаются заново в пространстве
 модели. Автоматический перенос листов и оформление произвольных чертежей не
-предусмотрены. Чтение DXF ограничено геометрией, блоками и текстом. Семантика
-DIMENSION и HATCH при чтении DXF пока пропускается. AutoCAD может перестроить
+предусмотрены. В DXF читаются контуры штриховок и отверстия. Семантика
+DIMENSION при чтении DXF пропускается. AutoCAD может перестроить
 изображение размерного текста при открытии DXF. Расширенные API листов, шрифтов
 и переноса изображений размеров доступны в Rust.
 
@@ -106,7 +151,7 @@ data = plan.to_bytes()  # тот же чертёж в памяти
 print(len(rdwg.read_bytes(data).polyline_contours()))  # 2
 ```
 
-Для записи в DWG и DXF используется R2000 (AC1015). Пример создаёт полилинии LWPOLYLINE в пространстве модели. Все координаты в миллиметрах. [Готовый пример](https://github.com/NikitaTsybin/rconcrete-dwg/blob/v0.4.0/python/examples/write_dwg.py) показывает также открытую полилинию с дугой.
+Для записи в DWG и DXF используется R2000 (AC1015). Пример создаёт полилинии LWPOLYLINE в пространстве модели. Все координаты в миллиметрах. [Готовый пример](examples/write_dwg.py) показывает также открытую полилинию с дугой.
 
 | Параметр `add_polyline` | Что передать |
 |---|---|
@@ -119,19 +164,6 @@ print(len(rdwg.read_bytes(data).polyline_contours()))  # 2
 Каждое значение `bulge` задаёт участок от текущей вершины до следующей. Ноль означает прямую, 1 — полуокружность против часовой стрелки, −1 — по часовой. Для произвольного угла в радианах используйте `math.tan(angle / 4)`. Две полуокружности в примере образуют отдельный замкнутый контур отверстия.
 
 `write(path)` создаёт новый файл. Если путь занят, возникает `FileExistsError`. Ошибки геометрии и формата вызывают `rdwg.DwgError`. Лимиты на чертёж составляют 200 000 полилиний, 1 000 000 вершин и 64 МиБ. Пересохранение произвольного документа `Drawing` со всеми исходными объектами, стилями и служебными данными пока не поддерживается.
-
-### Чертёж для внешнего редактора FEM
-
-```python
-from pathlib import Path
-import rconcretedwg as rdwg
-
-src = Path("FEM_Внешний_редактор.dxf")
-rdwg.write_from_dxf(src, "Обмен.dwg")
-data = rdwg.dwg_from_dxf(src.read_bytes())  # вариант без записи на диск
-```
-
-Используйте свежий текстовый DXF в UTF-8 из FEM. Поддержаны слои, точки, полилинии с дугами, вставки блоков колонн, исходные ID и паспорт проекта. Сначала преобразуйте экспорт FEM в DWG, затем вносите изменения в CAD. Для возврата в FEM требуется паспорт. У чертежа, созданного с нуля через `Writer`, такого паспорта нет. Произвольные DXF и файлы после повторного сохранения в CAD выходят за рамки этого конвертера.
 
 ## Чтение
 
@@ -188,19 +220,13 @@ python .\examples\inspect_dwg.py "C:\Чертежи\План.dwg" --layer '!Ко
 4. `--layer` фильтрует по эффективному слою, `--limit` задаёт число показанных размещений. Без `--layer` выводится сводка по всем слоям.
 
 - `read(path)` принимает строку или `os.PathLike`. Для файла в памяти используйте `read_bytes(data)` с объектом `bytes`.
-- `doc.entities(kind=None)` возвращает исходные сущности, включая содержимое блоков и листов. Поддерживаемые фильтры — `LINE`, `ARC`, `CIRCLE`, `ELLIPSE`, `LWPOLYLINE`, `POLYLINE`, `TEXT`, `MTEXT`, `HATCH` и `INSERT`. `doc.layers` и `doc.blocks` индексируются целочисленными DWG handles.
+- `doc.entities(kind=None)` возвращает исходные сущности, включая содержимое блоков и листов. Поддерживаемые фильтры — `POINT`, `3DFACE`, `SOLID`, `LINE`, `ARC`, `CIRCLE`, `ELLIPSE`, `LWPOLYLINE`, `POLYLINE`, `TEXT`, `MTEXT`, `HATCH` и `INSERT`. `doc.layers` и `doc.blocks` индексируются целочисленными DWG handles.
 - `doc.modelspace()` раскрывает видимые вставки в пространстве модели. Запись содержит `source_handle`, эффективные слой и цвет, путь вставок `insert_path` и аффинную матрицу `transform` (3 строки по 4 значения). У `LINE` также есть готовые мировые координаты `start` и `end`. Для остальных примитивов исходная геометрия доступна через `doc.entities()` по `handle`. Если сущность хранит точки в OCS, сначала используйте её нормаль `extrusion` для перехода в локальную WCS, затем применяйте матрицу вставки.
 - Координаты остаются в единицах чертежа. Дуги и углы вставок используют радианы. Для полилиний сохраняются `bulge`, признак замкнутости и ширины, для штриховок — границы, параметры узора и градиент.
 - `doc.skipped_object_types` и `doc.skipped_features` содержат счётчики пропусков парсера. Если исходная строка не декодируется, соответствующее поле имеет значение `None`, а ключи с суффиксами `_bytes` и `_code_page` сохраняют исходные данные.
 - Ошибка чтения пути поднимает `OSError` или его подкласс. Ошибки разбора и раскрытия блоков поднимают `rdwg.DwgError`. Поддерживается подмножество геометрии DWG R2000, R2007, R2010, R2013 и R2018. Лимит входного файла — 64 МиБ. Ссылки XREF могут потребовать отдельной обработки.
 
 ## Сборка из исходников
-
-Из корня репозитория при установленных Rust, системном линковщике и CPython 3.10+ выполните `python -m pip install ./python`. Можно установить пакет прямо из Git.
-
-```sh
-python -m pip install "git+https://github.com/NikitaTsybin/rconcrete-dwg.git@v0.4.0#subdirectory=python"
-```
 
 Чтобы собрать собственный wheel, выполните из папки `python` следующие команды.
 

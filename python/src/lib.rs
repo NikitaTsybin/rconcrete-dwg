@@ -1,6 +1,7 @@
 mod annotated;
 mod entities;
 mod polylines;
+mod user;
 mod writer;
 
 use std::{fs::File, io::Read, path::PathBuf};
@@ -49,6 +50,22 @@ struct Drawing(RustDrawing);
 
 #[pymethods]
 impl Drawing {
+    #[getter]
+    fn metadata<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        self.0
+            .metadata
+            .as_ref()
+            .map(|m| user::metadata(py, m))
+            .transpose()
+    }
+    fn preflight(&self, py: Python<'_>, format: &str) -> PyResult<Vec<String>> {
+        let f = user::format(format)?;
+        Ok(py.detach(|| self.0.preflight(f)))
+    }
+    fn write_with_map<'py>(&self, py: Python<'py>, format: &str) -> PyResult<user::Output<'py>> {
+        let f = user::format(format)?;
+        user::result(py, py.detach(|| self.0.write_with_map(f)))
+    }
     #[getter]
     fn version(&self) -> String {
         format!("{:?}", self.0.version)
@@ -186,8 +203,8 @@ impl Drawing {
 }
 
 /// Read DWG or text DXF from a filesystem path. Accepts str and os.PathLike.
-#[pyfunction]
-fn read(py: Python<'_>, path: PathBuf) -> PyResult<Drawing> {
+#[pyfunction(signature=(path,*,metadata=false))]
+fn read(py: Python<'_>, path: PathBuf, metadata: bool) -> PyResult<Drawing> {
     py.detach(|| {
         let limits = Limits::default();
         let file = File::open(path)?;
@@ -200,19 +217,29 @@ fn read(py: Python<'_>, path: PathBuf) -> PyResult<Drawing> {
                 "Drawing exceeds the reader's file size limit",
             ));
         }
-        dwg::cad::read(&data, &limits)
-            .map(Drawing)
-            .map_err(dwg_error)
+        if metadata {
+            dwg::cad::read_document(&data, &limits)
+        } else {
+            dwg::cad::read(&data, &limits)
+        }
+        .map(Drawing)
+        .map_err(dwg_error)
     })
 }
 
 /// Read DWG or text DXF from an immutable bytes object.
-#[pyfunction]
-fn read_bytes(py: Python<'_>, data: &Bound<'_, PyBytes>) -> PyResult<Drawing> {
+#[pyfunction(signature=(data,*,metadata=false))]
+fn read_bytes(py: Python<'_>, data: &Bound<'_, PyBytes>, metadata: bool) -> PyResult<Drawing> {
     let input = data.as_bytes();
-    py.detach(|| dwg::cad::read(input, &Limits::default()))
-        .map(Drawing)
-        .map_err(dwg_error)
+    py.detach(|| {
+        if metadata {
+            dwg::cad::read_document(input, &Limits::default())
+        } else {
+            dwg::cad::read(input, &Limits::default())
+        }
+    })
+    .map(Drawing)
+    .map_err(dwg_error)
 }
 
 #[pymodule]
@@ -221,8 +248,6 @@ fn rconcretedwg(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Drawing>()?;
     m.add_function(wrap_pyfunction!(annotated::inspect_annotations, m)?)?;
     m.add_class::<writer::Writer>()?;
-    m.add_function(wrap_pyfunction!(writer::write_from_dxf, m)?)?;
-    m.add_function(wrap_pyfunction!(writer::dwg_from_dxf, m)?)?;
     m.add("DwgError", m.py().get_type::<DwgError>())?;
     m.add_function(wrap_pyfunction!(read, m)?)?;
     m.add_function(wrap_pyfunction!(read_bytes, m)?)?;

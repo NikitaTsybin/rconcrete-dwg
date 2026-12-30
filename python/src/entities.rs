@@ -11,6 +11,9 @@ use rconcrete_dwg::{
 
 pub(super) fn kind(source: PrimitiveRef) -> &'static str {
     match source {
+        PrimitiveRef::Point(_) => "POINT",
+        PrimitiveRef::Face3d(_) => "3DFACE",
+        PrimitiveRef::Solid(_) => "SOLID",
         PrimitiveRef::Line(_) => "LINE",
         PrimitiveRef::Arc(_) => "ARC",
         PrimitiveRef::Circle(_) => "CIRCLE",
@@ -71,6 +74,19 @@ pub(super) fn list<'py>(
             }
         };
     }
+    append_kind!("POINT", &drawing.points, |v, d| {
+        common(&d, &v.info)?;
+        copy_fields!(d, v, position, angle, extrusion, thickness);
+    });
+    append_kind!("3DFACE", &drawing.faces, |v, d| {
+        common(&d, &v.info)?;
+        copy_fields!(d, v, vertices, invisible_edges);
+    });
+    append_kind!("SOLID", &drawing.solids, |v, d| {
+        common(&d, &v.info)?;
+        copy_fields!(d, v, vertices_ocs, extrusion, thickness);
+        d.set_item("corners", v.corners().map_err(super::dwg_error)?)?;
+    });
     append_kind!("LINE", &drawing.lines, |v, d| {
         copy_fields!(
             d,
@@ -85,6 +101,8 @@ pub(super) fn list<'py>(
             true_color,
             transparency,
             color_book_handle,
+            lineweight,
+            linetype_scale,
             invisible
         );
         space(&d, v.space)?;

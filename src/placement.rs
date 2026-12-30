@@ -78,6 +78,9 @@ impl Affine3 {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PrimitiveRef {
+    Solid(usize),
+    Face3d(usize),
+    Point(usize),
     Line(usize),
     Text(usize),
     MText(usize),
@@ -144,6 +147,9 @@ impl Drawing {
                     transparency: l.transparency,
                 });
             }
+            PrimitiveRef::Point(i) => self.points.get(i).map(|p| &p.info),
+            PrimitiveRef::Face3d(i) => self.faces.get(i).map(|p| &p.info),
+            PrimitiveRef::Solid(i) => self.solids.get(i).map(|p| &p.info),
             PrimitiveRef::Text(i) => self.texts.get(i).map(|a| &a.info),
             PrimitiveRef::MText(i) => self.mtexts.get(i).map(|a| &a.info),
             PrimitiveRef::Ellipse(i) => self.ellipses.get(i).map(|a| &a.info),
@@ -198,6 +204,9 @@ impl Drawing {
         let mut groups: BTreeMap<u64, Vec<Node>> = BTreeMap::new();
         for p in (0..self.lines.len())
             .map(PrimitiveRef::Line)
+            .chain((0..self.points.len()).map(PrimitiveRef::Point))
+            .chain((0..self.faces.len()).map(PrimitiveRef::Face3d))
+            .chain((0..self.solids.len()).map(PrimitiveRef::Solid))
             .chain((0..self.texts.len()).map(PrimitiveRef::Text))
             .chain((0..self.mtexts.len()).map(PrimitiveRef::MText))
             .chain((0..self.ellipses.len()).map(PrimitiveRef::Ellipse))

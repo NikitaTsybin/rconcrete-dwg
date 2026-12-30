@@ -588,7 +588,7 @@ mod tests {
     impl Wire {
         fn put(&mut self, v: u64, n: usize) {
             for bit in (0..n).rev() {
-                if self.bits % 8 == 0 {
+                if self.bits.is_multiple_of(8) {
                     self.bytes.push(0);
                 }
                 if v & (1 << bit) != 0 {

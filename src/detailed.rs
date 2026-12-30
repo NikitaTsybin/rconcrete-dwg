@@ -48,8 +48,7 @@ impl Extra {
     pub(crate) fn decode(
         &mut self,
         ty: u16,
-        c: CommonEntity<'_>,
-        strings: Option<BitReader<'_>>,
+        (c, strings): (CommonEntity<'_>, Option<BitReader<'_>>),
         version: Version,
         cp: u16,
         used: &mut usize,

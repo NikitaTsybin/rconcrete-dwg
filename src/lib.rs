@@ -24,7 +24,9 @@ mod crc;
 mod curves;
 pub mod ellipses;
 mod error;
-mod exchange;
+pub mod metadata;
+mod primitives;
+pub use primitives::{Face3d, Point, Solid};
 pub mod geometry;
 mod hatch_pattern;
 pub mod hatch_topology;
@@ -54,7 +56,6 @@ mod tables;
 mod text;
 mod version;
 mod writer;
-pub use exchange::{read_fem_exchange, ExchangePoint, FemExchange};
 
 pub use annotations::{MText, Text};
 pub use common::EntityInfo;
@@ -78,11 +79,10 @@ use std::collections::BTreeMap;
 pub use tables::{Block, Layer};
 pub use text::CadText;
 pub use version::{detect_version, Version};
-pub use writer::{write_dwg_from_dxf, DwgWriter};
+pub use writer::DwgWriter;
 
 /// Common scene for the checked subset of R2000/R2007/R2010/R2013/R2018.
 /// Coordinates stay in source units, unsupported entities remain listed.
-/// This does not connect DWG import to Mini FEM or imply complete CAD support.
 pub fn read_drawing(bytes: &[u8], limits: &Limits) -> Result<Drawing> {
     if bytes.len() > limits.max_file_bytes {
         return Err(Error::new(ErrorKind::LimitExceeded, 0, "input file size"));
@@ -102,6 +102,10 @@ pub fn read_drawing(bytes: &[u8], limits: &Limits) -> Result<Drawing> {
 
 #[derive(Clone, Debug)]
 pub struct Drawing {
+    pub metadata: Option<metadata::Metadata>,
+    pub points: Vec<Point>,
+    pub faces: Vec<Face3d>,
+    pub solids: Vec<Solid>,
     pub version: Version,
     pub code_page: u16,
     pub header: HeaderVariables,
@@ -137,7 +141,7 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Drawing> {
 fn read_classic(
     bytes: &[u8],
     limits: &Limits,
-    mut exchange: Option<&mut exchange::Collector>,
+    mut collector: Option<&mut metadata::Collector>,
     mut extra: Option<&mut detailed::Extra>,
 ) -> Result<Drawing> {
     if bytes.len() > limits.max_file_bytes {
@@ -170,6 +174,10 @@ fn read_classic(
         .ok_or_else(|| Error::new(ErrorKind::InvalidStructure, 0x19, "object map missing"))?;
     let objects = r2000::object_map(bytes, map, limits)?;
     let mut drawing = Drawing {
+        metadata: None,
+        points: vec![],
+        faces: vec![],
+        solids: vec![],
         version,
         code_page: header.code_page,
         header: vars,
@@ -213,10 +221,17 @@ fn read_classic(
     for object in objects {
         let mut reader = r2000::record(bytes, object, limits)?;
         let kind = reader.bit_short()?;
-        if let Some(c) = exchange.as_deref_mut() {
+        if let Some(c) = collector.as_deref_mut() {
             let mut data = reader.clone();
             let end = data.u32_le()? as usize;
-            c.collect(kind, object.handle, data, end, version, limits)?;
+            c.collect(
+                kind,
+                object.handle,
+                data,
+                end,
+                (version, drawing.code_page),
+                limits,
+            )?;
         }
         if kind == 0 {
             return Err(Error::new(
@@ -225,7 +240,15 @@ fn read_classic(
                 "zero object type",
             ));
         }
-        if let Some(dst) = extra.as_deref_mut().filter(|_| matches!(kind, 0x43 | 0x45)) {
+        if kind == 27 {
+            drawing
+                .points
+                .push(Point::decode(common::CommonEntity::begin(
+                    reader,
+                    object.handle,
+                    limits,
+                )?)?);
+        } else if let Some(dst) = extra.as_deref_mut().filter(|_| matches!(kind, 0x43 | 0x45)) {
             let result = dst.metadata.table(
                 reader,
                 None,
@@ -246,8 +269,7 @@ fn read_classic(
             let result = common::CommonEntity::begin(reader, object.handle, limits).and_then(|c| {
                 dst.decode(
                     kind,
-                    c,
-                    None,
+                    (c, None),
                     version,
                     drawing.code_page,
                     &mut text_bytes,

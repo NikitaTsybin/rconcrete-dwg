@@ -710,7 +710,7 @@ impl Binding {
     ) -> Result<Self> {
         let style = cat
             .dims
-            .get(&name.to_lowercase())
+            .get(&crate::metadata::name_key(name))
             .ok_or_else(|| format!("Unknown DIMSTYLE {name}"))?;
         let mut tags = vec![];
         if !overrides.is_empty() {

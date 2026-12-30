@@ -9,7 +9,7 @@ struct Stream {
 impl Stream {
     fn put(&mut self, value: u64, count: usize) {
         for i in (0..count).rev() {
-            if self.len % 8 == 0 {
+            if self.len.is_multiple_of(8) {
                 self.bytes.push(0);
             }
             if (value >> i) & 1 != 0 {

@@ -1,5 +1,4 @@
 //! Own CAD plain-text normalization from Autodesk's public formatting reference.
-//! See README.md for sources and comparison with Mini FEM DXF decode_text.
 //! Formatting is explicitly reported, unknown commands remain literal, malformed
 //! Unicode/terminated commands/groups fail atomically. No font/layout claim.
 use crate::{Error, ErrorKind, Result};
@@ -487,20 +486,30 @@ mod tests {
     }
     #[test]
     fn every_resource_limit_is_checked() {
-        let mut l = TextLimits::default();
-        l.max_input_bytes = 1;
+        let l = TextLimits {
+            max_input_bytes: 1,
+            ..TextLimits::default()
+        };
         assert!(normalize("AB", &l).is_err());
-        let mut l = TextLimits::default();
-        l.max_output_bytes = 1;
+        let l = TextLimits {
+            max_output_bytes: 1,
+            ..TextLimits::default()
+        };
         assert!(normalize(r"\U+042F", &l).is_err());
-        let mut l = TextLimits::default();
-        l.max_commands = 1;
+        let l = TextLimits {
+            max_commands: 1,
+            ..TextLimits::default()
+        };
         assert!(normalize(r"\P\P", &l).is_err());
-        let mut l = TextLimits::default();
-        l.max_command_bytes = 3;
+        let l = TextLimits {
+            max_command_bytes: 3,
+            ..TextLimits::default()
+        };
         assert!(normalize(r"\fArial;", &l).is_err());
-        let mut l = TextLimits::default();
-        l.max_group_depth = 1;
+        let l = TextLimits {
+            max_group_depth: 1,
+            ..TextLimits::default()
+        };
         assert!(normalize("{{x}}", &l).is_err());
     }
 }

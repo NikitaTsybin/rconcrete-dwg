@@ -1,7 +1,8 @@
 //! Format-neutral entry points. Both readers return the existing Drawing.
 //! A writer builds new model geometry, not an in-place update of arbitrary CAD files.
-mod dxf;
-pub use crate::writer::{DimensionPictures, DimensionSpec, DwgWriter as Writer, Label};
+pub(crate) mod dxf;
+mod export;
+pub use crate::writer::{DimensionPictures, DimensionSpec, DwgWriter as Writer, Export, Label};
 pub use crate::{
     styles::DimStyle,
     text_style::{TextStyle, TrueType},
@@ -48,6 +49,25 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Drawing> {
     }
     match detect(bytes)? {
         Format::Dwg => crate::read_drawing(bytes, limits),
-        Format::Dxf => dxf::read(bytes, limits),
+        Format::Dxf => dxf::read(bytes, limits, false),
     }
+}
+
+/// Read geometry plus user data. The ordinary read path does not decode user data.
+pub fn read_document(bytes: &[u8], limits: &Limits) -> Result<Drawing> {
+    if bytes.len() > limits.max_file_bytes {
+        return Err(Error::new(ErrorKind::LimitExceeded, 0, "input file size"));
+    }
+    if detect(bytes)? == Format::Dxf {
+        return dxf::read(bytes, limits, true);
+    }
+    let mut metadata = crate::metadata::Collector::default();
+    let mut doc = if crate::detect_version(bytes)? == crate::Version::R2000 {
+        crate::read_classic(bytes, limits, Some(&mut metadata), None)?
+    } else {
+        crate::modern_objects::read_modern(bytes, limits, true, Some(&mut metadata), None)?
+            .into_drawing()?
+    };
+    doc.metadata = Some(metadata.finish(doc.version, limits, &doc.layers)?);
+    Ok(doc)
 }

@@ -56,7 +56,7 @@ fn key(name: &str) -> Result<String> {
     {
         return Err(format!("Invalid style name {name:?}"));
     }
-    Ok(name.to_lowercase())
+    Ok(crate::metadata::name_key(name))
 }
 
 impl TextStyle {
@@ -228,7 +228,7 @@ impl DwgWriter {
 }
 impl Catalog {
     pub fn first_layer(&self) -> usize {
-        0x1002 + self.used
+        0x2000 + self.used
     }
     fn allocate(&mut self, n: usize) -> u32 {
         let id = self.first_layer();
@@ -236,7 +236,7 @@ impl Catalog {
         id as u32
     }
     pub fn text_ref(&self, name: &str) -> Result<Reference> {
-        match self.texts.get(&name.to_lowercase()) {
+        match self.texts.get(&crate::metadata::name_key(name)) {
             Some(t) => Ok(Reference {
                 id: t.handle as u32,
                 name: t.name.clone(),
@@ -313,12 +313,12 @@ impl Catalog {
             return Err("Duplicate dimension style or table full".into());
         }
         let t = self.text_ref(text)?;
-        if arrows
-            .iter()
-            .flatten()
-            .any(|a| !matches!(*a, "_Oblique" | "_Open30"))
-        {
-            return Err("Unsupported arrow block".into());
+        let mut arrows = arrows;
+        for value in arrows.iter_mut().flatten() {
+            *value = ["_Oblique", "_Open30"]
+                .into_iter()
+                .find(|name| crate::metadata::same_name(value, name))
+                .ok_or("Unsupported arrow block")?;
         }
         validate_dim(&s)?;
         s.variables.insert(340, Value::Handle(t.id.into()));
@@ -539,9 +539,9 @@ impl Catalog {
             })
             .collect()
     }
-    pub fn binary(&self, out: &mut Records) -> Result<()> {
-        let mut apps = vec![42, 48, 49, 102, 221, 222];
-        for (h, n) in self.apps() {
+    pub fn binary(&self, out: &mut Records, extra: &[(u32, &str)]) -> Result<()> {
+        let mut apps = vec![42, 102, 221, 222];
+        for (h, n) in self.apps().into_iter().chain(extra.iter().copied()) {
             let mut b = symbol(67, h, n)?;
             b.byte(0);
             b.owner(3);
@@ -549,7 +549,7 @@ impl Catalog {
             out.insert(h, b.record()?);
             apps.push(h);
         }
-        if apps.len() > 6 {
+        if apps.len() > 4 {
             out.insert(3, control(66, 3, &apps)?);
         }
         if !self.texts.is_empty() {

@@ -119,13 +119,32 @@ pub(crate) fn read(
     })
 }
 
+const WEIGHTS: [u8; 24] = [
+    0, 5, 9, 13, 15, 18, 20, 25, 30, 35, 40, 50, 53, 60, 70, 80, 90, 100, 106, 120, 140, 158, 200,
+    211,
+];
+pub(crate) fn from_dxf_weight(n: i16) -> Option<u8> {
+    match n {
+        -1 => Some(29),
+        -2 => Some(30),
+        -3 => Some(31),
+        _ => WEIGHTS
+            .iter()
+            .position(|&w| i16::from(w) == n)
+            .map(|i| i as u8),
+    }
+}
+pub(crate) fn dxf_weight(code: u8) -> Option<i16> {
+    match code {
+        29 => Some(-1),
+        30 => Some(-2),
+        31 => Some(-3),
+        _ => WEIGHTS.get(usize::from(code)).copied().map(i16::from),
+    }
+}
 /// DWG lineweight indices. Explicit values use hundredths of a millimetre.
 /// Codes 29, 30 and 31 mean ByLayer, ByBlock and the display default.
 pub fn weight_mm(code: u8) -> Option<f64> {
-    const WEIGHTS: [u8; 24] = [
-        0, 5, 9, 13, 15, 18, 20, 25, 30, 35, 40, 50, 53, 60, 70, 80, 90, 100, 106, 120, 140, 158,
-        200, 211,
-    ];
     WEIGHTS.get(usize::from(code)).map(|&v| f64::from(v) / 100.)
 }
 

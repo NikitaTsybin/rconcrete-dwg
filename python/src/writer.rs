@@ -3,16 +3,16 @@ use pyo3::{
     prelude::*,
     types::{PyBytes, PyDict},
 };
+use rconcrete_dwg::DwgWriter;
 use rconcrete_dwg::{
     cad::{DimStyle, DimensionSpec, Format, Label, TextStyle, TrueType},
     dimensions::DimensionKind,
     hatches::{Boundary, BoundaryGeometry, Hatch, HatchVertex, Pattern, PatternLine},
     styles::{Color, Value},
 };
-use rconcrete_dwg::{write_dwg_from_dxf, DwgWriter};
 use std::{
-    fs::{File, OpenOptions},
-    io::{Read, Write},
+    fs::OpenOptions,
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -35,6 +35,82 @@ impl Writer {
         Self(DwgWriter::default())
     }
 
+    #[pyo3(signature=(position, *,layer="0",color=7))]
+    fn add_point(&mut self, position: Vec<f64>, layer: &str, color: u8) -> PyResult<u64> {
+        self.0
+            .add_point(layer, color, point(&position)?)
+            .map_err(DwgError::new_err)
+    }
+    #[getter]
+    fn last_id(&self) -> Option<u64> {
+        self.0.last_id()
+    }
+    #[pyo3(signature=(name,base=None))]
+    fn begin_block(&mut self, name: &str, base: Option<Vec<f64>>) -> PyResult<u64> {
+        self.0
+            .begin_block(name, point(base.as_deref().unwrap_or(&[0., 0.]))?)
+            .map_err(DwgError::new_err)
+    }
+    fn end_block(&mut self) -> PyResult<()> {
+        self.0.end_block().map_err(DwgError::new_err)
+    }
+    #[pyo3(signature=(block,position,*,rotation=0.,scale=None,layer="0",color=7))]
+    fn add_insert(
+        &mut self,
+        block: u64,
+        position: Vec<f64>,
+        rotation: f64,
+        scale: Option<[f64; 3]>,
+        layer: &str,
+        color: u8,
+    ) -> PyResult<u64> {
+        self.0
+            .add_insert(
+                layer,
+                color,
+                block,
+                point(&position)?,
+                rotation,
+                scale.unwrap_or([1.; 3]),
+            )
+            .map_err(DwgError::new_err)
+    }
+    fn register_app(&mut self, name: &str) -> PyResult<u64> {
+        self.0.register_app(name).map_err(DwgError::new_err)
+    }
+    fn set_xdata(&mut self, id: u64, app: &str, tags: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.0
+            .set_xdata(id, app, super::user::parse(tags, true)?)
+            .map_err(DwgError::new_err)
+    }
+    #[pyo3(signature=(path,*,owner=None))]
+    fn ensure_dictionary(&mut self, path: Vec<String>, owner: Option<u64>) -> PyResult<u64> {
+        self.0
+            .ensure_dictionary(owner, &path.iter().map(String::as_str).collect::<Vec<_>>())
+            .map_err(DwgError::new_err)
+    }
+    fn put_xrecord(
+        &mut self,
+        dictionary: u64,
+        key: &str,
+        tags: &Bound<'_, PyAny>,
+    ) -> PyResult<u64> {
+        self.0
+            .put_xrecord(dictionary, key, super::user::parse(tags, false)?)
+            .map_err(DwgError::new_err)
+    }
+    fn preflight(&self, py: Python<'_>, format: &str) -> PyResult<()> {
+        let f = super::user::format(format)?;
+        py.detach(|| self.0.preflight(f)).map_err(DwgError::new_err)
+    }
+    fn write_with_map<'py>(
+        &self,
+        py: Python<'py>,
+        format: &str,
+    ) -> PyResult<super::user::Output<'py>> {
+        let f = super::user::format(format)?;
+        super::user::result(py, py.detach(|| self.0.write_with_map(f)))
+    }
     /// Add an XY polyline. One signed bulge per segment, including the closing
     /// segment when closed. The ACI color belongs to the layer.
     #[pyo3(signature=(vertices, *, closed=false, layer="0", color=7, elevation=0.0, bulges=None))]
@@ -402,30 +478,4 @@ impl Writer {
         }
         .map_err(DwgError::new_err)
     }
-}
-
-/// Encode a fresh UTF-8 DXF export from FEM, preserving its IDs and passport.
-#[pyfunction]
-pub fn dwg_from_dxf<'py>(
-    py: Python<'py>,
-    data: &Bound<'_, PyBytes>,
-) -> PyResult<Bound<'py, PyBytes>> {
-    let bytes = data.as_bytes();
-    let out = py
-        .detach(|| write_dwg_from_dxf(bytes))
-        .map_err(DwgError::new_err)?;
-    Ok(PyBytes::new(py, &out))
-}
-
-/// Convert a fresh FEM DXF export to a new R2000 DWG file.
-#[pyfunction]
-pub fn write_from_dxf(py: Python<'_>, source: PathBuf, destination: PathBuf) -> PyResult<()> {
-    py.detach(|| {
-        let mut data = Vec::new();
-        File::open(source)?
-            .take(64 * 1024 * 1024 + 1)
-            .read_to_end(&mut data)?;
-        let out = write_dwg_from_dxf(&data).map_err(DwgError::new_err)?;
-        save(&destination, &out)
-    })
 }

@@ -84,6 +84,7 @@ fn read_line(
 
 #[derive(Clone, Debug)]
 pub struct ModernPrimitives {
+    pub points: Vec<crate::Point>,
     pub version: Version,
     pub object_count: usize,
     pub lines: Vec<Line>,
@@ -126,7 +127,7 @@ pub(crate) fn read_modern(
     bytes: &[u8],
     limits: &Limits,
     curves: bool,
-    mut exchange: Option<&mut crate::exchange::Collector>,
+    mut collector: Option<&mut crate::metadata::Collector>,
     mut extra: Option<&mut crate::detailed::Extra>,
 ) -> Result<ModernPrimitives> {
     let version = crate::detect_version(bytes)?;
@@ -213,6 +214,7 @@ pub(crate) fn read_modern(
         hatches: Vec::new(),
         arcs: Vec::new(),
         circles: Vec::new(),
+        points: Vec::new(),
         polylines: Vec::new(),
         layers: BTreeMap::new(),
         blocks: BTreeMap::new(),
@@ -242,8 +244,15 @@ pub(crate) fn read_modern(
             let ty = object_type(&mut r)?;
             (r, end, ty)
         };
-        if let Some(c) = exchange.as_deref_mut() {
-            c.collect(ty, location.handle, data.clone(), end, version, limits)?;
+        if let Some(c) = collector.as_deref_mut() {
+            c.collect(
+                ty,
+                location.handle,
+                data.clone(),
+                end,
+                (version, 65001),
+                limits,
+            )?;
         }
         if ty == 0 {
             return Err(Error::new(
@@ -309,8 +318,7 @@ pub(crate) fn read_modern(
             .and_then(|(c, strings)| {
                 dst.decode(
                     ty,
-                    c,
-                    Some(strings),
+                    (c, Some(strings)),
                     version,
                     65001,
                     &mut text_bytes,
@@ -387,6 +395,16 @@ pub(crate) fn read_modern(
                 &mut drawing.skipped_object_types,
                 &mut drawing.skipped_features,
             )?;
+        } else if ty == 27 {
+            drawing.points.push(crate::Point::decode(
+                crate::common::CommonEntity::begin_modern(
+                    data,
+                    end,
+                    location.handle,
+                    version,
+                    limits,
+                )?,
+            )?);
         } else if ty == 0x13 {
             let c = crate::common::CommonEntity::begin_modern(
                 data,

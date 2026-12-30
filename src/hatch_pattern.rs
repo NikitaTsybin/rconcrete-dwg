@@ -168,7 +168,7 @@ fn integer_range(
     Ok(Some((first, last, count)))
 }
 /// Explicit stored families clipped in OCS. The result is not calculation
-/// geometry. [p,p] represents an actual zero-length dot in a dash definition.
+/// geometry. `[p,p]` represents an actual zero-length dot in a dash definition.
 /// Global Pattern.angle/scale are metadata and must not be applied a second time.
 /// Double=1 remains explicit unsupported until a native serialized golden exists.
 pub fn pattern_segments(

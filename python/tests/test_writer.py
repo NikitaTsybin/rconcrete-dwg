@@ -48,12 +48,3 @@ class WriterTests(unittest.TestCase):
                 w.add_polyline(points, **opts)
         with self.assertRaises(rdwg.DwgError):
             w.to_bytes()
-
-    def test_bad_exchange_does_not_create_file(self):
-        with tempfile.TemporaryDirectory() as d:
-            source = Path(d) / "input.dxf"
-            dest = source.with_suffix(".dwg")
-            source.write_bytes(b"0\nEOF\n")
-            with self.assertRaises(rdwg.DwgError):
-                rdwg.write_from_dxf(source, dest)
-            self.assertFalse(dest.exists())

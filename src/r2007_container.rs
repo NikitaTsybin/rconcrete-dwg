@@ -225,7 +225,7 @@ impl Cursor<'_> {
         if count == 0 {
             return Ok(String::new());
         }
-        if count % 2 != 0 {
+        if !count.is_multiple_of(2) {
             return Err(error(
                 ErrorKind::InvalidStructure,
                 self.at,

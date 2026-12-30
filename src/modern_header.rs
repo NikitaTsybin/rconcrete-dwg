@@ -32,7 +32,7 @@ enum F {
     H,
     TV,
     RC,
-    CMC,
+    Cmc,
 }
 impl Cursor<'_> {
     fn skip(&mut self, f: F, n: usize) -> Result<()> {
@@ -62,7 +62,7 @@ impl Cursor<'_> {
                 F::TV => {
                     unicode(&mut self.strings)?;
                 }
-                F::CMC => {
+                F::Cmc => {
                     self.data.bit_short()?;
                     self.data.bit_long()?;
                     let flags = self.data.byte()?;
@@ -130,10 +130,9 @@ pub(crate) fn read_with_dimlfac(
     }
     let mut prefix = BitReader::with_origin(slice(bytes, 16, bytes.len().saturating_sub(16))?, 16)?;
     let size = prefix.u32_le()? as usize;
-    if version == Version::R2018 || (version != Version::R2007 && maintenance > 3) {
-        if prefix.u32_le()? != 0 {
-            return Err(prefix.error(ErrorKind::LimitExceeded, "64-bit header size"));
-        }
+    let has_high_word = version == Version::R2018 || (version != Version::R2007 && maintenance > 3);
+    if has_high_word && prefix.u32_le()? != 0 {
+        return Err(prefix.error(ErrorKind::LimitExceeded, "64-bit header size"));
     }
     let at = 16 + prefix.position() / 8;
     let data = slice(bytes, at, size)?;
@@ -191,7 +190,7 @@ pub(crate) fn read_with_dimlfac(
     let ltscale = c.data.bit_double()?;
     c.skip(BD, 20)?;
     c.skip(BL, 11)?;
-    c.skip(CMC, 1)?;
+    c.skip(Cmc, 1)?;
     c.data.handle()?; // HANDSEED is explicitly in normal data, not handle stream.
     c.skip(H, 6)?;
     c.skip(BD, 1)?;
@@ -200,7 +199,7 @@ pub(crate) fn read_with_dimlfac(
     c.skip(TV, 2)?;
     c.skip(BD, 11)?;
     c.skip(BS, 1)?;
-    c.skip(CMC, 1)?;
+    c.skip(Cmc, 1)?;
     c.skip(B, 6)?;
     c.skip(BS, 4)?;
     c.skip(BD, 4)?;
@@ -216,7 +215,7 @@ pub(crate) fn read_with_dimlfac(
     c.skip(B, 1)?;
     c.skip(BS, 1)?;
     c.skip(B, 4)?;
-    c.skip(CMC, 3)?;
+    c.skip(Cmc, 3)?;
     c.skip(BS, 11)?;
     c.skip(B, 2)?;
     c.skip(BS, 4)?;

@@ -9,6 +9,25 @@ import rconcretedwg as cad
 
 
 class CadWriter(unittest.TestCase):
+    def test_dxf_visibility_and_layouts(self):
+        def line(identifier, tags):
+            return f"0\nLINE\n5\n{identifier}\n{tags}10\n1\n20\n2\n11\n3\n21\n4\n"
+
+        data = (
+            "0\nSECTION\n2\nENTITIES\n"
+            + line("A", "67\n0\n410\nSheet A\n")
+            + line("B", "67\n1\n410\nModel\n")
+            + line("C", "410\nМодель\n62\n-5\n")
+            + line("D", "410\n МОДЕЛЬ \n")
+            + "0\nENDSEC\n0\nEOF\n"
+        ).encode("utf-8-sig")
+        drawing = cad.read_bytes(data)
+        entities = {e["handle"]: e for e in drawing.entities("LINE")}
+        self.assertEqual(len(entities), 4)
+        self.assertEqual(entities[0xC]["color_index"], 5)
+        self.assertTrue(entities[0xC]["invisible"])
+        self.assertEqual({e["source_handle"] for e in drawing.modelspace()}, {0xA, 0xD})
+
     def test_bytes_and_path(self):
         self.assertEqual(cad.__version__, version("rconcretedwg"))
         w = cad.Writer()

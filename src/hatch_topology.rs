@@ -552,7 +552,7 @@ pub fn classify(rings: &[Vec<Point>], style: u16, limits: &TopologyLimits) -> Re
     }
     let mut regions = Vec::new();
     for i in 0..rings.len() {
-        if style == 0 && depths[i] % 2 != 0 || style != 0 && parents[i].is_some() {
+        if style == 0 && !depths[i].is_multiple_of(2) || style != 0 && parents[i].is_some() {
             continue;
         }
         let holes = if style == 2 {

@@ -28,6 +28,8 @@ pub struct Line {
     pub shadow_flags: Option<u8>,
     pub shadow_handle: Option<u64>,
     pub invisible: bool,
+    pub lineweight: u8,
+    pub linetype_scale: f64,
 }
 
 pub(crate) fn read(reader: BitReader<'_>, expected_handle: u64, limits: &Limits) -> Result<Line> {
@@ -68,5 +70,7 @@ pub(crate) fn read_common(mut common: crate::common::CommonEntity<'_>) -> Result
         shadow_flags: info.shadow_flags,
         shadow_handle: info.shadow_handle,
         invisible: info.invisible,
+        lineweight: info.lineweight,
+        linetype_scale: info.linetype_scale,
     })
 }

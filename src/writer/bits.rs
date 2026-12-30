@@ -94,11 +94,6 @@ impl Bits {
         self.byte(0);
         Ok(())
     }
-    pub fn name(&mut self, name: &str) {
-        self.bs((name.len() + 1) as u16);
-        self.raw(name.as_bytes());
-        self.byte(0);
-    }
     pub fn begin(kind: u16, handle: u32) -> Self {
         let mut b = Self::default();
         b.bs(kind);

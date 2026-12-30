@@ -1,6 +1,6 @@
 //! Own common-model adapter; format provenance lives in modern_tables/header.
 //! Consumes validated modern metadata into the same bounded block traversal used
-//! by R2000. No Mini FEM/UI dependency. Paired DXF verifies placed LINE endpoints.
+//! by R2000. Paired DXF verifies placed LINE endpoints.
 use crate::{CadText, Drawing, Error, ErrorKind, ModernPrimitives, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -77,6 +77,10 @@ impl ModernPrimitives {
             );
         }
         Ok(Drawing {
+            metadata: None,
+            points: self.points,
+            faces: vec![],
+            solids: vec![],
             version: self.version,
             code_page: 65001,
             header: header.variables,
