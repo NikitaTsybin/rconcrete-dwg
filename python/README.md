@@ -1,9 +1,9 @@
 # rconcretedwg 0.5.2
 
-Для сборки из исходников выполните `python -m pip install ./python` из корня репозитория. Для предыдущей версии 0.5.1 под Windows x64 с CPython 3.10+ скачайте [wheel](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.5.1/rconcretedwg-0.5.1-cp310-abi3-win_amd64.whl) и [файл SHA-256](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.5.1/rconcretedwg-0.5.1-cp310-abi3-win_amd64.whl.sha256) из [релиза v0.5.1](https://github.com/NikitaTsybin/rconcrete-dwg/releases/tag/v0.5.1). Проверьте сумму перед установкой в каталоге с wheel и файлом SHA-256.
+Для сборки из исходников выполните `python -m pip install ./python` из корня репозитория. Готовый пакет для CPython 3.10+ под Windows x64 доступен в [папке wheels](wheels/) и в [релизе v0.5.2](https://github.com/NikitaTsybin/rconcrete-dwg/releases/tag/v0.5.2). Скачайте [wheel](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.5.2/rconcretedwg-0.5.2-cp310-abi3-win_amd64.whl) и [файл SHA-256](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.5.2/rconcretedwg-0.5.2-cp310-abi3-win_amd64.whl.sha256) или [архив с исходниками и wheel](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.5.2/rconcrete-dwg-0.5.2-source-with-wheel.zip). Проверьте сумму перед установкой в каталоге с wheel и файлом SHA-256.
 
 ```powershell
-$wheel = "rconcretedwg-0.5.1-cp310-abi3-win_amd64.whl"
+$wheel = "rconcretedwg-0.5.2-cp310-abi3-win_amd64.whl"
 $expected = ((Get-Content -LiteralPath "$wheel.sha256" -Raw) -split '\s+')[0]
 if ((Get-FileHash -LiteralPath $wheel -Algorithm SHA256).Hash -ne $expected) { throw "SHA-256 не совпадает" }
 python -m pip install "./$wheel"

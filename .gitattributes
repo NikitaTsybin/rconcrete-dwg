@@ -1,0 +1,2 @@
+python/wheels/*.whl binary
+python/wheels/*.whl.sha256 -text whitespace=cr-at-eol

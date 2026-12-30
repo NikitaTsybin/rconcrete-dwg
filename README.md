@@ -2,7 +2,7 @@
 
 Самостоятельная библиотека Rust для чтения DWG и текстового DXF и создания чертежей R2000. Доступны [Python](python/README.md) и сборка для WebAssembly.
 
-[Версия 0.5.2](https://github.com/NikitaTsybin/rconcrete-dwg/releases/tag/v0.5.2) доступна в исходниках. [Предыдущий релиз v0.5.1 на GitHub](https://github.com/NikitaTsybin/rconcrete-dwg/releases/tag/v0.5.1) содержит проверенный Python wheel для Windows x64 и его SHA-256. При переходе с 0.4.0 учтите [несовместимые изменения API](CHANGELOG.md#несовместимые-изменения).
+[Версия 0.5.2](https://github.com/NikitaTsybin/rconcrete-dwg/releases/tag/v0.5.2) доступна в исходниках и как [Python wheel для Windows x64](python/wheels/rconcretedwg-0.5.2-cp310-abi3-win_amd64.whl) с [SHA-256](python/wheels/rconcretedwg-0.5.2-cp310-abi3-win_amd64.whl.sha256). Можно скачать [исходники и wheel одним архивом](https://github.com/NikitaTsybin/rconcrete-dwg/releases/download/v0.5.2/rconcrete-dwg-0.5.2-source-with-wheel.zip). При переходе с 0.4.0 учтите [несовместимые изменения API](CHANGELOG.md#несовместимые-изменения).
 
 [Изменения API](CHANGELOG.md) · [Пример с двумя приложениями](examples/metadata.rs) · [Проверки](VALIDATION.md)
 
